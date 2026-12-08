@@ -127,6 +127,7 @@ def test_premia_lab_imports_without_sklearn(monkeypatch) -> None:
         "premia_lab.residuals",
         "premia_lab.allocator",
         "premia_lab.policy",
+        "premia_lab.gp_dynamic",
         "premia_lab.backtest",
         "premia_lab.metrics",
     )
