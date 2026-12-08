@@ -46,6 +46,9 @@ class PremiaConfig:
     vol_qlike_ridge: float = 0.5
     vol_scale_min: float = 0.5
     vol_scale_max: float = 2.5
+    latent_pca_factors: int = 0
+    pca_half_life: float = 126.0
+    pca_refit_step: int = 5
 
     # --- Premia estimation ---
     estimator_mode: EstimatorMode = "gls"
@@ -89,6 +92,13 @@ class PremiaConfig:
     allocator_max_iter: int = 120
     allocator_tol: float = 1e-11
 
+    # --- Market-impact awareness & multi-period Garleanu-Pedersen (v0.3) ---
+    impact_aware: bool = False
+    impact_coeff: float = 0.5
+    max_adv_participation: float = 0.02
+    gp_discount: float = 0.9998
+    gp_linear_to_quad_scale: float = 0.005
+
     def __post_init__(self) -> None:
         if self.standardization not in ("rank_gauss", "winsorized_z"):
             raise ValueError(f"invalid standardization: {self.standardization!r}")
@@ -114,6 +124,12 @@ class PremiaConfig:
             raise ValueError("factor_risk_scale must be positive")
         if not (0.0 < self.vol_scale_min <= 1.0 <= self.vol_scale_max):
             raise ValueError("vol_scale bounds must satisfy 0 < min <= 1 <= max")
+        if self.latent_pca_factors < 0:
+            raise ValueError("latent_pca_factors must be nonnegative")
+        if self.pca_half_life <= 0:
+            raise ValueError("pca_half_life must be positive")
+        if self.pca_refit_step < 1:
+            raise ValueError("pca_refit_step must be >= 1")
         if self.slow_half_life <= 0 or self.fast_half_life <= 0:
             raise ValueError("premia half-lives must be positive")
         if not (0.0 <= self.fast_blend <= 1.0):
@@ -144,6 +160,14 @@ class PremiaConfig:
             raise ValueError("target_vol must be positive when provided")
         if self.allocator_max_iter < 1 or self.allocator_tol <= 0:
             raise ValueError("invalid allocator solver tolerances")
+        if self.impact_coeff < 0:
+            raise ValueError("impact_coeff must be nonnegative")
+        if self.max_adv_participation <= 0:
+            raise ValueError("max_adv_participation must be positive")
+        if not (0.0 < self.gp_discount < 1.0):
+            raise ValueError("gp_discount must lie strictly in (0, 1)")
+        if self.gp_linear_to_quad_scale <= 0:
+            raise ValueError("gp_linear_to_quad_scale must be positive")
 
     def with_overrides(self, **kwargs) -> PremiaConfig:
         """Return a new validated :class:`PremiaConfig` with fields updated."""
@@ -245,6 +269,53 @@ def make_preset(name: str, **overrides) -> PremiaConfig:
             decay_aware_blending=True,
             use_residual_alpha=False,
             target_vol=0.10,
+        ),
+        "premia_v3_hybrid_risk": PremiaConfig(
+            standardization="rank_gauss",
+            beta_shrinkage=True,
+            include_beta_in_risk=True,
+            factor_cov_shrinkage="ledoit_wolf",
+            estimation_error_debias=True,
+            conditional_vol_scaling=True,
+            latent_pca_factors=5,
+            estimator_mode="gls",
+            eb_shrinkage=True,
+            decay_aware_blending=True,
+            use_residual_alpha=False,
+            target_vol=0.10,
+        ),
+        "premia_v3_impact_aware": PremiaConfig(
+            standardization="rank_gauss",
+            beta_shrinkage=True,
+            include_beta_in_risk=True,
+            factor_cov_shrinkage="ledoit_wolf",
+            estimation_error_debias=True,
+            conditional_vol_scaling=True,
+            estimator_mode="gls",
+            eb_shrinkage=True,
+            decay_aware_blending=True,
+            use_residual_alpha=False,
+            target_vol=0.10,
+            impact_aware=True,
+            impact_coeff=0.5,
+            max_adv_participation=0.02,
+        ),
+        "premia_v3_full": PremiaConfig(
+            standardization="rank_gauss",
+            beta_shrinkage=True,
+            include_beta_in_risk=True,
+            factor_cov_shrinkage="ledoit_wolf",
+            estimation_error_debias=True,
+            conditional_vol_scaling=True,
+            latent_pca_factors=5,
+            estimator_mode="gls",
+            eb_shrinkage=True,
+            decay_aware_blending=True,
+            use_residual_alpha=False,
+            target_vol=0.10,
+            impact_aware=True,
+            impact_coeff=0.5,
+            max_adv_participation=0.02,
         ),
     }
     if name not in presets:

@@ -38,6 +38,7 @@ class ForecastResult:
     residual_alpha: np.ndarray       # (T, N): causal orthogonalized pooled residual alpha
     residual_persistence: float      # EWMA persistence of residual signal
     diagnostics: dict = field(default_factory=dict)
+    pca_factors: np.ndarray | None = None  # (T, N, k_pca): causal latent residual factor roots
 
     def risk_loadings_at(
         self,
@@ -58,6 +59,25 @@ class ForecastResult:
             self.betas[step_idx], method=cfg.standardization, clip=cfg.feature_clip
         )
         return np.hstack([B, zb[:, None]])
+
+    def portfolio_ex_ante_var(
+        self,
+        step_idx: int,
+        weights: np.ndarray,
+        characteristics_row: np.ndarray,
+        cfg: PremiaConfig,
+    ) -> float:
+        """Compute exact causal ex-ante daily variance ``w' Sigma_t w`` at ``step_idx``."""
+        w = np.asarray(weights, dtype=np.float64)
+        d = np.maximum(self.specific_var[step_idx], cfg.variance_floor)
+        B = self.risk_loadings_at(step_idx, characteristics_row, cfg)
+        L = self.factor_cov_roots[step_idx]
+        mw = L.T @ (B.T @ w)
+        var = float((d * w) @ w + mw @ mw)
+        if self.pca_factors is not None and self.pca_factors.shape[2] > 0:
+            pw = self.pca_factors[step_idx].T @ w
+            var += float(pw @ pw)
+        return max(var, 0.0)
 
 
 def _precompute_designs(
@@ -166,6 +186,43 @@ def _ex_ante_neutral_vol(
     return math.sqrt(quad) / cfg.risk_aversion
 
 
+def _ensure_feasible_trade_cap(
+    held: np.ndarray,
+    cap: np.ndarray,
+    raw_tc: np.ndarray,
+    beta: np.ndarray,
+    cfg: PremiaConfig,
+) -> np.ndarray | None:
+    """Return ``raw_tc`` unchanged if feasible, else minimally relax for constraint feasibility."""
+    tc = np.asarray(raw_tc, dtype=np.float64)
+    snap = np.clip(held, -cap, cap)
+    for mult in (1.0, 2.0, 4.0, 8.0, 32.0, 128.0):
+        cand = tc * mult
+        lo_raw = np.maximum(-cap, held - cand)
+        hi_raw = np.minimum(cap, held + cand)
+        lo = np.where(lo_raw <= hi_raw, lo_raw, snap)
+        hi = np.where(lo_raw <= hi_raw, hi_raw, snap)
+
+        ok = True
+        if cfg.dollar_neutral:
+            sum_lo = float(np.sum(lo))
+            sum_hi = float(np.sum(hi))
+            if sum_lo > cfg.net_target + 1e-12 or sum_hi < cfg.net_target - 1e-12:
+                ok = False
+        if ok and cfg.beta_neutral:
+            min_b = float(np.sum(np.where(beta >= 0.0, beta * lo, beta * hi)))
+            max_b = float(np.sum(np.where(beta >= 0.0, beta * hi, beta * lo)))
+            if min_b > cfg.beta_target + 1e-12 or max_b < cfg.beta_target - 1e-12:
+                ok = False
+        if ok:
+            min_g = float(np.sum(np.where(lo > 0.0, lo, np.where(hi < 0.0, -hi, 0.0))))
+            if min_g > cfg.gross_cap + 1e-12:
+                ok = False
+        if ok:
+            return cand
+    return None
+
+
 class PremiaPolicy:
     """Unified quantitative equity policy supporting clean ablations and presets."""
 
@@ -252,6 +309,7 @@ class PremiaPolicy:
             residual_alpha=residual_series.residual_alpha,
             residual_persistence=residual_series.persistence,
             diagnostics=diagnostics,
+            pca_factors=risk_series.pca_factors,
         )
 
     def forecast_next(
@@ -275,6 +333,10 @@ class PremiaPolicy:
         held_positions: np.ndarray,
         costs: np.ndarray | float,
         quad_impact: np.ndarray | float = 0.0,
+        adv: np.ndarray | None = None,
+        sigma: np.ndarray | None = None,
+        aum: float = 0.0,
+        impact_coeff: float | None = None,
     ) -> np.ndarray:
         """Compute optimal target weights for target return day ``step_idx``.
 
@@ -327,6 +389,18 @@ class PremiaPolicy:
         B_risk = B_beta if cfg.include_beta_in_risk else B_base
         D_alpha = B_beta if cfg.include_beta_in_alpha else B_base
 
+        # Augment risk loadings with causal latent residual PCA factors when enabled
+        if forecast_bundle.pca_factors is not None and forecast_bundle.pca_factors.shape[2] > 0:
+            M_pca = forecast_bundle.pca_factors[step_idx]
+            k_pca = M_pca.shape[1]
+            B_alloc = np.hstack([B_risk, M_pca])
+            L_alloc = np.zeros((L.shape[0] + k_pca, L.shape[1] + k_pca), dtype=np.float64)
+            L_alloc[: L.shape[0], : L.shape[1]] = L
+            L_alloc[L.shape[0] :, L.shape[1] :] = np.eye(k_pca, dtype=np.float64)
+        else:
+            B_alloc = B_risk
+            L_alloc = L
+
         # Garleanu-Pedersen (2013) round-trip cost-aware decay attenuation &
         # persistence-matched effective cost amortization horizon.
         med_cost = float(np.median(cost_vec))
@@ -375,7 +449,7 @@ class PremiaPolicy:
         gamma_eff = cfg.risk_aversion
         if cfg.target_vol is not None:
             sigma_target_daily = cfg.target_vol / math.sqrt(252.0)
-            sigma_ex_ante = _ex_ante_neutral_vol(mu, d, B_risk, L, beta, cfg)
+            sigma_ex_ante = _ex_ante_neutral_vol(mu, d, B_alloc, L_alloc, beta, cfg)
             if sigma_ex_ante > 1e-12:
                 ratio = sigma_ex_ante / sigma_target_daily
                 if cfg.vol_target_mode == "cap":
@@ -386,19 +460,43 @@ class PremiaPolicy:
         kappa = cost_vec / cost_horizon_eff
         c2_eff = np.broadcast_to(np.asarray(quad_impact, dtype=np.float64), (n,)) + cfg.quad_impact
 
+        # Exact closed-form 3/2-power Almgren-Chriss impact & hard ADV participation cap
+        sqrt_impact_eff: np.ndarray | float = 0.0
+        trade_cap_eff: np.ndarray | None = None
+        if cfg.impact_aware and aum > 0.0 and adv is not None:
+            adv_vec = np.maximum(np.asarray(adv, dtype=np.float64), 1.0)
+            if sigma is not None:
+                sig_vec = np.maximum(np.asarray(sigma, dtype=np.float64), 1e-4)
+            else:
+                M_tmp = B_alloc @ L_alloc
+                sig_vec = np.sqrt(
+                    np.maximum(d + np.sum(M_tmp * M_tmp, axis=1), cfg.variance_floor)
+                )
+            Y_eff = cfg.impact_coeff if impact_coeff is None else float(impact_coeff)
+            if Y_eff > 0.0:
+                sqrt_impact_eff = (
+                    Y_eff * sig_vec * np.sqrt(float(aum) / adv_vec)
+                ) / cost_horizon_eff
+            raw_tc = np.maximum((cfg.max_adv_participation * adv_vec) / float(aum), 0.0)
+            trade_cap_eff = _ensure_feasible_trade_cap(
+                held, np.full(n, cfg.weight_cap, dtype=np.float64), raw_tc, beta, cfg
+            )
+
         info: dict = {}
         w = allocate_portfolio(
             mu,
             held,
             d,
-            B_risk,
-            L,
+            B_alloc,
+            L_alloc,
             beta,
             kappa,
             gamma_eff,
             cfg.weight_cap,
             gross_cap=cfg.gross_cap,
             quad_impact=c2_eff,
+            sqrt_impact=sqrt_impact_eff,
+            trade_cap=trade_cap_eff,
             dollar_neutral=cfg.dollar_neutral,
             net_target=cfg.net_target,
             beta_neutral=cfg.beta_neutral,
@@ -408,9 +506,14 @@ class PremiaPolicy:
             tol=cfg.allocator_tol,
             info=info,
         )
+        M_risk = B_alloc @ L_alloc
+        mw = M_risk.T @ w
+        ex_ante_var = max(float((d * w) @ w + mw @ mw), 0.0)
         info["gamma_eff"] = gamma_eff
         info["cost_horizon_eff"] = cost_horizon_eff
         info["phi_eff"] = phi_eff
+        info["ex_ante_var"] = ex_ante_var
+        info["ex_ante_vol"] = math.sqrt(ex_ante_var)
         self.last_allocator_info = info
         return w
 
@@ -423,6 +526,10 @@ class PremiaPolicy:
         held_positions: np.ndarray,
         costs: np.ndarray | float,
         quad_impact: np.ndarray | float = 0.0,
+        adv: np.ndarray | None = None,
+        sigma: np.ndarray | None = None,
+        aum: float = 0.0,
+        impact_coeff: float | None = None,
     ) -> np.ndarray:
         """Alias for :meth:`rebalance`."""
         return self.rebalance(
@@ -433,4 +540,8 @@ class PremiaPolicy:
             held_positions,
             costs,
             quad_impact=quad_impact,
+            adv=adv,
+            sigma=sigma,
+            aum=aum,
+            impact_coeff=impact_coeff,
         )
