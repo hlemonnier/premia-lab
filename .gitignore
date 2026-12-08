@@ -1,0 +1,35 @@
+# Python bytecode and build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Test, lint, and coverage caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Local benchmark data caches and binary arrays
+data/
+.cache/
+*.npz
+*.npy
+*.parquet
+
+# Environment, OS, and temporary files
+.env
+.env.*
+.DS_Store
+Thumbs.db
+*.log
+*.zip
