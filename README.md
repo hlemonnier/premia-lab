@@ -33,7 +33,7 @@ flowchart LR
     F --> H["Target Weights w_t<br/>& Audited Close-to-Close Ledger"]
 ```
 
-### Headline Findings (`premia_v2_full`, frozen prior to single OOS unlock)
+### Headline Findings (v0.2 Core & v0.3 Extensions)
 
 * **50-Year Survivorship-Free Ken French 49 Industries (`1975–2025`, 12,857 scored days):** Full-sample Net Sharpe **`+0.993`** (Lo $t = +5.58$, Deflated SR = `1.000` at $N_{\text{trials}} = 14$, **FF5+Mom $\alpha = +1.19\%$/yr, NW $t = +5.10$**), MaxDD `-5.48%`, realized $\beta = 0.000$, crisis $\beta = +0.006$, and breakeven cost `4.14x`. Beats legacy v1 `legacy_n0` (`+0.345` SR) by **`+0.648`** (`95% CI [+0.303, +1.001], p = 0.001`). During the post-2015 return-only alpha drought (`2016–2025` Locked OOS), Empirical Bayes + GP attenuation causally cut gross leverage to `0.14x` and fee burn to `2.8 bps/yr` (`-0.082` SR, `-1.19%` MaxDD vs `legacy_n0`'s `-0.431` SR / `-6.37%` MaxDD), while turning **`+0.437 / +0.440`** under 2x/3x fee stress.
 * **16-Year Liquid US Large-Cap Equities (`2010–2025`, 180 stocks across 11 sectors; survivorship disclosed):** Monotonic Locked OOS (`2022–2025`) ablation progression from `baseline_ols` (`-0.296`) → `v2_base` (`+0.339`) → `v2_eb` (`+0.426`) → **`premia_v2_full` (`+0.524` Net SR)** with **zero beta** ($\beta = -0.003$, crisis $\beta = -0.020$), `-1.35%` MaxDD, `12.2 bps/yr` fees (`6.5x` lower than `legacy_n0`), and outright outperformance over `legacy_n0` at 2x (`+0.405` vs `+0.348`) and 3x (`+0.342` vs `+0.212`) costs.
@@ -45,7 +45,7 @@ flowchart LR
 
 ## Reproducible Public-Market Benchmarks
 
-All tables below are generated directly from [`results/benchmark_summary.json`](results/benchmark_summary.json). Locked OOS splits were evaluated **once** after freezing `premia_v2_full` (`CB`). Deflated Sharpe Ratios (DSR) use the exact cumulative trial count $N_{\text{trials}} = 14$ ($10$ ablation/baseline runs + $4$ Garleanu-Pedersen calibration checks conducted strictly on Dev+Val).
+All tables below are generated directly from [`results/benchmark_summary.json`](results/benchmark_summary.json) (v0.2) and [`results/v3_study_summary.json`](results/v3_study_summary.json) (`experiments.readme_overlay`, v0.3). Locked OOS splits were evaluated **once** after freezing `premia_v2_full` (`CB`). Deflated Sharpe Ratios (DSR) use the exact cumulative trial count $N_{\text{trials}} = 14$ ($10$ ablation/baseline runs + $4$ Garleanu-Pedersen calibration checks conducted strictly on Dev+Val).
 
 ### 1. Survivorship-Free Ken French 49 Industries (`1975–2025`, 12,857 scored days)
 
@@ -67,6 +67,10 @@ Zero survivorship bias (value-weighted CRSP portfolios including all delistings)
 | `premia_v2_no_beta_shrink` | +1.249 | +0.062 | +1.065 | -0.013 | +0.944 | +5.36 | 1.000 | +1.15 (+4.88) | -5.29 | +0.000 / +0.006 | 42.4 | +0.512 / +0.560 |
 | `premia_v2_with_residuals` | +1.322 | +0.058 | +1.128 | -0.067 | +0.998 | +5.62 | 1.000 | +1.19 (+5.14) | -5.48 | -0.000 / +0.006 | 41.0 | +0.417 / +0.501 |
 | `premia_v2_quadratic` | +0.447 | +0.257 | +0.400 | +0.209 | +0.364 | +2.28 | 0.806 | +0.21 (+2.04) | -4.12 | -0.000 / +0.001 | 16.6 | +0.092 / +0.002 |
+| `premia_v3_hybrid_risk` *(v0.3 ext.)* | +1.322 | +0.083 | +1.131 | -0.072 | +0.999 | +5.61 | 1.000 | +1.19 (+5.12) | -5.49 | -0.000 / +0.006 | 41.1 | +0.436 / +0.474 |
+| `gp_riccati` *(v0.3 ext.)* | +1.223 | +0.122 | +1.049 | +0.052 | +0.935 | +5.28 | 1.000 | +1.46 (+4.78) | -5.75 | -0.001 / +0.005 | 80.9 | -0.103 / -0.245 |
+
+*Note: At `AUM = $0`, `premia_v3_impact_aware` is mathematically identical to `premia_v2_full` because Almgren–Chriss impact scales with $\sqrt{A/\text{ADV}}$; see the `$0..$1B` AUM Capacity study below where `premia_v3_impact_aware` and `gp_riccati` dominate. Rows tagged `v0.3 ext.` were evaluated post-v0.2 OOS unlock with zero alpha retuning.*
 
 > **Paired circular block-bootstrap (`premia_v2_full`, 1x cost):**
 > vs `legacy_n0` — 50y **`+0.648 [+0.303, +1.001], p = 0.001`** | Dev+Val `+0.646 [+0.254, +1.044], p = 0.003` | OOS `+0.350 [-0.432, +1.088], p = 0.365`.
@@ -93,6 +97,10 @@ Zero survivorship bias (value-weighted CRSP portfolios including all delistings)
 | `premia_v2_no_condvol` | +0.800 | +0.303 | +0.706 | +0.314 | +0.630 | +0.69 / +2.56 | 0.782 | +0.19 (+0.54) / +1.70 (+2.62) | -1.19 / -3.64 | -0.004 / -0.018 | 8.8 | +0.415 / +0.457 |
 | `premia_v2_with_residuals` | +0.772 | -0.025 | +0.662 | +0.501 | +0.615 | +1.09 / +2.45 | 0.764 | +0.39 (+0.87) / +1.70 (+2.41) | -1.35 / -5.03 | -0.003 / -0.021 | 12.2 | +0.397 / +0.346 |
 | `premia_v2_quadratic` | +1.136 | -0.192 | +0.964 | +0.795 | +0.898 | +1.51 / +3.82 | 0.968 | +0.73 (+1.42) / +2.51 (+3.37) | -1.45 / -4.61 | -0.003 / -0.014 | 17.1 | +0.664 / +0.389 |
+| `premia_v3_hybrid_risk` *(v0.3 ext.)* | +0.740 | +0.512 | +0.664 | +0.265 | +0.590 | +0.60 / +2.41 | 0.733 | +0.15 (+0.35) / +1.60 (+2.42) | -1.63 / -5.48 | -0.002 / -0.012 | 13.5 | +0.198 / +0.320 |
+| `gp_riccati` *(v0.3 ext.)* | +0.776 | -0.595 | +0.631 | +0.483 | +0.586 | +1.03 / +2.37 | 0.728 | +0.41 (+0.89) / +1.59 (+2.22) | -1.37 / -3.39 | -0.003 / -0.018 | 22.0 | +0.328 / +0.191 |
+
+*Note: At `AUM = $0`, `premia_v3_impact_aware` is mathematically identical to `premia_v2_full` because Almgren–Chriss impact scales with $\sqrt{A/\text{ADV}}$; see the `$0..$1B` AUM Capacity study below where `premia_v3_impact_aware` and `gp_riccati` dominate. Rows tagged `v0.3 ext.` were evaluated post-v0.2 OOS unlock with zero alpha retuning.*
 
 > **Honest OOS diagnosis:** On 1x US Equities OOS, `legacy_n0` (`+0.578`) benefited from a hardcoded $+5\%$ market sleeve (`OOS β = +0.081` during a bull market), whereas `premia_v2_full` achieved `+0.524` at **zero beta** (`-0.003`), higher FF6 $\alpha$ $t$-stat (`+0.92` vs `+0.85`), `6.5x` lower fee burn (`12.2` vs `79.1 bps/yr`), and beat `legacy_n0` at 2x/3x costs (`+0.405 / +0.342` vs `+0.348 / +0.212`). Paired bootstrap on 1x OOS vs `legacy_n0` is `-0.054 [-1.266, +1.044], p = 0.935` (statistically indistinguishable on 4 years of daily returns). `premia_v2_quadratic` stayed disabled by default because it degraded 40-year KF49 Dev+Val (`+0.400` vs `+1.125`).
 
@@ -104,14 +112,14 @@ Zero survivorship bias (value-weighted CRSP portfolios including all delistings)
 
 ![Multi-Regime Synthetic Stress Suite and Pure-Null Fee Control](docs/figures/synthetic_stress_suite.png)
 
-| Scenario | Oracle Gross SR | `legacy_n0` Net SR (Fee / $\beta$) | `rank_ls` Net SR (Fee) | `baseline_ols` Net SR (Fee) | **`premia_v2_full`** Net SR (Fee / $\beta$ / MaxDD) |
-|---|---:|---|---|---|---|
-| `stationary_linear_factor` | 3.55 | +1.723 (197bp / +0.044) | +1.962 (127bp) | +2.237 (320bp) | **+2.358 ± 0.26** (130bp / -0.004 / -3.01%) |
-| `regime_flip` | 2.24 | +0.273 (144bp / +0.045) | +0.788 (130bp) | +0.717 (167bp) | **+0.992 ± 0.20** (39.6bp / -0.002 / -2.67%) |
-| `nonlinear_residual_ar` | 9.51 | +2.139 (187bp / +0.045) | +1.293 (129bp) | +1.371 (245bp) | +1.511 ± 0.31 (65bp; `+quadratic`: **+2.465**) |
-| `pure_null` (zero signal) | 0.00 | -0.618 (**133bp** / +0.046) | -0.087 (143bp) | -0.457 (130bp) | **-0.235 (2.3bp / +0.000 / -1.50% — 58x less fee!)** |
-| `crisis_high_cost` (3x) | 3.20 | +0.694 (372bp / +0.044) | +1.349 (379bp) | +1.622 (509bp) | **+2.249 ± 0.21** (102bp / -0.001 / -4.21%) |
-| Legacy Toy (`20 seeds, 800×64`) | — | +0.664 ± 0.67 (75% pos, 136bp) | +1.362 ± 0.64 (95% pos) | +1.290 ± 0.57 (100% pos) | **+0.992 ± 0.70** (100% pos [20/20], 38.6bp) |
+| Scenario | Oracle Gross SR | `legacy_n0` Net SR (Fee / $\beta$) | `rank_ls` Net SR (Fee) | `baseline_ols` Net SR (Fee) | **`premia_v2_full`** Net SR (Fee / $\beta$ / MaxDD) | `premia_v3_hybrid_risk` *(v0.3 ext.)* (Fee / $\beta$ / MaxDD) | `gp_riccati` *(v0.3 ext.)* (Fee / $\beta$ / MaxDD) |
+|---|---:|---|---|---|---|---|---|
+| `stationary_linear_factor` | 3.55 | +1.723 (197bp / +0.044) | +1.962 (127bp) | +2.237 (320bp) | **+2.358 ± 0.26** (130bp / -0.004 / -3.01%) | +2.338 ± 0.27 (135.6bp / -0.004 / -3.23%) | +2.379 ± 0.32 (159.2bp / -0.003 / -3.82%) |
+| `regime_flip` | 2.24 | +0.273 (144bp / +0.045) | +0.788 (130bp) | +0.717 (167bp) | **+0.992 ± 0.20** (39.6bp / -0.002 / -2.67%) | +0.972 ± 0.20 (41.3bp / -0.002 / -2.71%) | +0.875 ± 0.23 (64.1bp / -0.002 / -3.48%) |
+| `nonlinear_residual_ar` | 9.51 | +2.139 (187bp / +0.045) | +1.293 (129bp) | +1.371 (245bp) | +1.511 ± 0.31 (65bp; `+quadratic`: **+2.465**) | +1.502 ± 0.33 (68.1bp / -0.002 / -2.80%) | +1.496 ± 0.34 (105.3bp / -0.002 / -3.01%) |
+| `pure_null` (zero signal) | 0.00 | -0.618 (**133bp** / +0.046) | -0.087 (143bp) | -0.457 (130bp) | **-0.235 (2.3bp / +0.000 / -1.50% — 58x less fee!)** | -0.175 ± 0.21 (2.4bp / +0.000 / -1.39%) | -0.662 ± 0.17 (19.8bp / +0.000 / -3.47%) |
+| `crisis_high_cost` (3x) | 3.20 | +0.694 (372bp / +0.044) | +1.349 (379bp) | +1.622 (509bp) | **+2.249 ± 0.21** (102bp / -0.001 / -4.21%) | +2.189 ± 0.24 (104.4bp / -0.000 / -4.85%) | +2.116 ± 0.20 (323.8bp / -0.001 / -5.99%) |
+| Legacy Toy (`20 seeds, 800×64`) | — | +0.664 ± 0.67 (75% pos, 136bp) | +1.362 ± 0.64 (95% pos) | +1.290 ± 0.57 (100% pos) | **+0.992 ± 0.70** (100% pos [20/20], 38.6bp) | +0.992 ± 0.70 (100% pos [20/20], 38.6bp) | +0.975 ± 0.69 (95% pos [19/20], 51.6bp) |
 
 ---
 
