@@ -850,3 +850,53 @@ def load_us_equities_panel(
         sectors=sectors,
         metadata=meta,
     )
+
+
+def compute_causal_adv(
+    panel: MarketPanel,
+    *,
+    window: int = 21,
+    floor_usd: float = 1e5,
+) -> np.ndarray:
+    """Strictly causal trailing daily dollar ADV (USD/day) from OHLCV ``close * volume``.
+
+    Uses trailing ``window``-day median (expanding median for ``t < window - 1``)
+    so value at row ``t`` depends ONLY on bars ``<= t`` and is robust to single-day
+    index-rebalance volume spikes.
+    """
+    if panel.close is None or panel.volume is None:
+        raise ValueError("compute_causal_adv requires close and volume on MarketPanel.")
+    from numpy.lib.stride_tricks import sliding_window_view
+
+    dv = np.maximum(panel.close * panel.volume, floor_usd)
+    T, N = dv.shape
+    out = np.empty((T, N), dtype=np.float64)
+    for t in range(min(window - 1, T)):
+        out[t] = np.median(dv[: t + 1], axis=0)
+    if T >= window:
+        win = sliding_window_view(dv, window, axis=0)  # (T - w + 1, N, w)
+        out[window - 1 :] = np.median(win, axis=2)
+    return np.maximum(out, floor_usd)
+
+
+def compute_causal_vol(
+    panel: MarketPanel,
+    *,
+    window: int = 21,
+    floor_vol: float = 0.005,
+    default_init_vol: float = 0.015,
+) -> np.ndarray:
+    """Strictly causal trailing ``window``-day realized daily return volatility."""
+    from numpy.lib.stride_tricks import sliding_window_view
+
+    r = panel.returns
+    T, N = r.shape
+    out = np.empty((T, N), dtype=np.float64)
+    if T > 0:
+        out[0] = default_init_vol
+    for t in range(1, min(window - 1, T)):
+        out[t] = np.std(r[: t + 1], axis=0, ddof=0)
+    if T >= window:
+        win = sliding_window_view(r, window, axis=0)
+        out[window - 1 :] = np.std(win, axis=2, ddof=0)
+    return np.maximum(out, floor_vol)

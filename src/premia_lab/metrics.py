@@ -415,6 +415,156 @@ def realized_beta_stats(
     return {"beta": float(beta), "crisis_beta": float(crisis_beta), "corr_market": float(corr)}
 
 
+def risk_calibration_stats(
+    gross_returns: np.ndarray,
+    ex_ante_vol: np.ndarray,
+    *,
+    min_vol: float = 1e-8,
+) -> dict[str, float]:
+    """Evaluate ex-ante daily volatility forecast calibration against realized returns.
+
+    Computes standardized returns ``z_t = g_t / sigma_{t-1}`` over all active days
+    with finite ``sigma_{t-1} > min_vol`` and reports:
+    * ``vol_ratio``: ``std(z_t)`` (ideal = 1.0; >1 indicates risk underestimation)
+    * ``mean_z2``: ``mean(z_t^2)`` (ideal = 1.0)
+    * ``qlike``: Patton (2011) variance QLIKE ``mean(g_t^2 / s_t^2 + log(s_t^2))``
+      (lower is strictly better; proper scoring rule invariant to zero-return days)
+    * ``qlike_excess``: ``mean(g_t^2 / s_t^2 - log(g_t^2 / s_t^2) - 1)`` on nonzero days
+    * ``var_5pct_exceedance``: fraction of days with ``z_t < Phi^{-1}(0.05)`` (ideal = 0.05)
+    * ``var_1pct_exceedance``: fraction of days with ``z_t < Phi^{-1}(0.01)`` (ideal = 0.01)
+    """
+    g = np.asarray(gross_returns, dtype=np.float64)
+    s = np.asarray(ex_ante_vol, dtype=np.float64)
+    if g.shape != s.shape or g.ndim != 1:
+        raise ValueError(f"gross_returns {g.shape} and ex_ante_vol {s.shape} must match (T,).")
+
+    valid = np.isfinite(g) & np.isfinite(s) & (s > min_vol)
+    n_active = int(valid.sum())
+    if n_active < 5:
+        return {
+            "n_active": float(n_active),
+            "vol_ratio": float("nan"),
+            "mean_z2": float("nan"),
+            "qlike": float("nan"),
+            "qlike_excess": float("nan"),
+            "var_5pct_exceedance": float("nan"),
+            "var_1pct_exceedance": float("nan"),
+        }
+
+    gv = g[valid]
+    sv = s[valid]
+    z = gv / sv
+    z2 = z * z
+    sv2 = sv * sv
+    qlike = float(np.mean(z2 + np.log(sv2)))
+
+    nz = z2 > 1e-18
+    qlike_ex = float(np.mean(z2[nz] - np.log(z2[nz]) - 1.0)) if np.any(nz) else float("nan")
+
+    q05 = float(stats.norm.ppf(0.05))
+    q01 = float(stats.norm.ppf(0.01))
+    return {
+        "n_active": float(n_active),
+        "vol_ratio": float(np.std(z, ddof=0)),
+        "mean_z2": float(np.mean(z2)),
+        "qlike": qlike,
+        "qlike_excess": qlike_ex,
+        "var_5pct_exceedance": float(np.mean(z < q05)),
+        "var_1pct_exceedance": float(np.mean(z < q01)),
+    }
+
+
+def _log_interp_aum_crossing(
+    aums: np.ndarray,
+    sharpes: np.ndarray,
+    target_sr: float,
+) -> tuple[Optional[float], bool]:
+    """Find first downward crossing of ``sharpes`` through ``target_sr`` in log-AUM space.
+
+    Returns ``(aum_crossing, censored_above_max)``.
+    """
+    if aums.size < 2:
+        return None, False
+    for i in range(len(aums) - 1):
+        s0, s1 = float(sharpes[i]), float(sharpes[i + 1])
+        a0, a1 = float(aums[i]), float(aums[i + 1])
+        if not (np.isfinite(s0) and np.isfinite(s1)):
+            continue
+        if s0 >= target_sr >= s1 and s0 > s1:
+            frac = (s0 - target_sr) / (s0 - s1)
+            if a0 > 0.0 and a1 > 0.0:
+                aum_cross = float(np.exp(np.log(a0) + frac * (np.log(a1) - np.log(a0))))
+            else:
+                aum_cross = float(a0 + frac * (a1 - a0))
+            return aum_cross, False
+    if np.isfinite(sharpes[-1]) and float(sharpes[-1]) >= target_sr:
+        return None, True
+    return None, False
+
+
+def capacity_summary(aum_points: list[tuple[float, dict[str, Any]]]) -> dict[str, Any]:
+    """Summarize AUM capacity curve from ``[(aum_usd, summary_metrics), ...]``.
+
+    Computes per-AUM annualized net dollar P&L, 50% Sharpe capacity ``A_50%``,
+    breakeven AUM (Net SR = 0), and peak annual net dollar P&L ($M/yr).
+    """
+    if not aum_points:
+        raise ValueError("aum_points must be non-empty.")
+    ordered = sorted(aum_points, key=lambda kv: float(kv[0]))
+    aums = np.array([float(a) for a, _ in ordered], dtype=np.float64)
+    srs = np.array([float(m.get("net_sharpe", float("nan"))) for _, m in ordered], dtype=np.float64)
+    ann_rets = np.array(
+        [float(m.get("ann_net_return_pct", float("nan"))) / 100.0 for _, m in ordered],
+        dtype=np.float64,
+    )
+    dollar_pnls = aums * ann_rets
+
+    sr0 = float(srs[0])
+    if np.isfinite(sr0) and sr0 > 0.0:
+        a50, a50_cens = _log_interp_aum_crossing(aums, srs, 0.5 * sr0)
+        abe, abe_cens = _log_interp_aum_crossing(aums, srs, 0.0)
+    else:
+        a50, a50_cens = None, False
+        abe, abe_cens = None, False
+
+    finite_pnl = np.isfinite(dollar_pnls)
+    if np.any(finite_pnl):
+        best_idx = int(np.argmax(np.where(finite_pnl, dollar_pnls, -np.inf)))
+        peak_pnl_usd = float(dollar_pnls[best_idx])
+        peak_pnl_aum = float(aums[best_idx])
+    else:
+        peak_pnl_usd = float("nan")
+        peak_pnl_aum = float("nan")
+
+    return {
+        "zero_aum_net_sharpe": sr0,
+        "aum_50pct_sr_usd": a50,
+        "aum_50pct_sr_millions": (a50 / 1e6) if a50 is not None else None,
+        "aum_50pct_above_max_tested": a50_cens,
+        "breakeven_aum_usd": abe,
+        "breakeven_aum_millions": (abe / 1e6) if abe is not None else None,
+        "breakeven_above_max_tested": abe_cens,
+        "peak_ann_dollar_pnl_usd": peak_pnl_usd,
+        "peak_ann_dollar_pnl_millions": peak_pnl_usd / 1e6 if np.isfinite(peak_pnl_usd) else None,
+        "peak_pnl_aum_usd": peak_pnl_aum,
+        "peak_pnl_aum_millions": peak_pnl_aum / 1e6 if np.isfinite(peak_pnl_aum) else None,
+        "curve": [
+            {
+                "aum_usd": float(a),
+                "aum_millions": float(a / 1e6),
+                "net_sharpe": float(m["net_sharpe"]),
+                "ann_net_return_pct": float(m["ann_net_return_pct"]),
+                "ann_dollar_pnl_millions": float((a * m["ann_net_return_pct"] / 100.0) / 1e6),
+                "ann_spread_bps": float(m.get("ann_spread_bps", m["ann_cost_bps"])),
+                "ann_impact_bps": float(m.get("ann_impact_bps", 0.0)),
+                "max_adv_participation": float(m.get("max_adv_participation", 0.0)),
+                "p99_daily_max_participation": float(m.get("p99_daily_max_participation", 0.0)),
+            }
+            for a, m in ordered
+        ],
+    }
+
+
 def summarize_backtest(
     result: BacktestResult,
     *,
@@ -518,6 +668,20 @@ def summarize_backtest(
 
     if "allocator" in result.metadata:
         out["allocator"] = dict(result.metadata["allocator"])
+
+    if result.spread_costs is not None and n > 0:
+        out["ann_spread_bps"] = float(np.mean(result.spread_costs) * periods_per_year * 1e4)
+    if result.impact_costs is not None and n > 0:
+        out["ann_impact_bps"] = float(np.mean(result.impact_costs) * periods_per_year * 1e4)
+    if result.aum > 0.0:
+        out["aum_usd"] = float(result.aum)
+        out["ann_dollar_pnl_millions"] = float((result.aum * ann_net) / 1e6)
+    if result.max_adv_participation is not None and n > 0:
+        out["max_adv_participation"] = float(np.max(result.max_adv_participation))
+        out["p99_daily_max_participation"] = float(np.percentile(result.max_adv_participation, 99))
+        out["pct_days_above_2pct_adv"] = float(100.0 * np.mean(result.max_adv_participation > 0.02))
+    if result.ex_ante_vol is not None and n > 0:
+        out["risk_calibration"] = risk_calibration_stats(gross, result.ex_ante_vol)
 
     if factors is not None:
         reg = factor_regression_hac(net, factors, rf=rf, periods_per_year=periods_per_year)

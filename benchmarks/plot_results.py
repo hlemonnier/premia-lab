@@ -25,11 +25,18 @@ import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SUMMARY = REPO_ROOT / "results" / "benchmark_summary.json"
+DEFAULT_V3_SUMMARY = REPO_ROOT / "results" / "v3_study_summary.json"
 DEFAULT_OUT_DIR = REPO_ROOT / "docs" / "figures"
 
 # Colorblind-safe institutional palette
 COLORS = {
     "premia_v2_full": "#0B6E4F",  # deep emerald
+    "premia_v3_impact_aware": "#1B9E77",  # bright emerald
+    "premia_v3_full": "#0F4C81",  # deep navy
+    "gp_riccati": "#D95F02",  # burnt orange
+    "hybrid_pca_k0": "#0B6E4F",
+    "hybrid_pca_k3": "#2E86AB",
+    "hybrid_pca_k5": "#0F4C81",
     "legacy_n0": "#C84B31",  # muted crimson
     "rank_ls": "#2B5B84",  # slate blue
     "baseline_ols": "#7F8C8D",  # cool gray
@@ -44,7 +51,13 @@ COLORS = {
 }
 
 LABELS = {
-    "premia_v2_full": "Premia v2 (Full)",
+    "premia_v2_full": "Premia v2 Full",
+    "premia_v3_impact_aware": "Premia v3 (AC 3/2 Impact + 2% ADV)",
+    "premia_v3_full": "Premia v3 Full (PCA + AC Impact)",
+    "gp_riccati": "GP (2013) Multi-Period Riccati",
+    "hybrid_pca_k0": "Characteristic Only (k=0)",
+    "hybrid_pca_k3": "Hybrid + 3 Latent PCA",
+    "hybrid_pca_k5": "Hybrid + 5 Latent PCA",
     "legacy_n0": "Legacy N0 (v1)",
     "rank_ls": "Rank L/S (Neutral)",
     "baseline_ols": "Pooled OLS (Neutral)",
@@ -455,9 +468,282 @@ def plot_synthetic_stress_suite(summary: dict[str, Any], out_path: Path) -> None
     plt.close(fig)
 
 
+def plot_capacity_curve_and_impact(v3_summary: dict[str, Any], out_path: Path) -> None:
+    """Figure 4 (v0.3): Real US Equities Net Sharpe vs AUM & Dollar P&L / Cost breakdown."""
+    cap = v3_summary["experiments"]["capacity"]
+    pols = cap["policies"]
+    order = [
+        p
+        for p in (
+            "premia_v3_impact_aware",
+            "premia_v3_full",
+            "gp_riccati",
+            "premia_v2_full",
+            "legacy_n0",
+        )
+        if p in pols
+    ]
+    cap_labels = {
+        "premia_v3_impact_aware": "Premia v3 (AC 3/2 + 2% ADV)",
+        "premia_v3_full": "Premia v3 Full (PCA + AC)",
+        "gp_riccati": "GP (2013) Multi-Period Riccati",
+        "premia_v2_full": "Premia v2 (Impact-Naive QP)",
+        "legacy_n0": "Legacy N0 (v1, Impact-Naive)",
+    }
+    cap_colors = {
+        "premia_v3_impact_aware": "#0B6E4F",
+        "premia_v3_full": "#0F4C81",
+        "gp_riccati": "#D95F02",
+        "premia_v2_full": "#64748B",
+        "legacy_n0": "#C84B31",
+    }
+
+    def _fmt_aum(aum_m: float) -> str:
+        return f"${aum_m / 1000.0:g}B" if aum_m >= 1000.0 else f"${aum_m:.0f}M"
+
+    with plt.rc_context({"text.parse_math": False}):
+        fig, (ax1, ax2) = plt.subplots(
+            1, 2, figsize=(13.8, 5.1), gridspec_kw={"width_ratios": [1.12, 1.0]}
+        )
+
+        # Panel A: Net Sharpe vs AUM (log scale, $1M..$1B)
+        for pname in order:
+            curve = pols[pname]["all"]["curve"]
+            nz = [pt for pt in curve if pt["aum_millions"] >= 1.0]
+            xs = [pt["aum_millions"] for pt in nz]
+            ys = [pt["net_sharpe"] for pt in nz]
+            sr0 = pols[pname]["all"]["zero_aum_net_sharpe"]
+            a50 = pols[pname]["all"]["aum_50pct_sr_millions"]
+            a50_str = f"A50={_fmt_aum(a50)}" if a50 is not None else "A50>$1B"
+            is_v3 = pname in ("premia_v3_impact_aware", "premia_v3_full", "gp_riccati")
+            lw = 2.3 if is_v3 else 1.7
+            ls = "-" if is_v3 else "--"
+            ax1.plot(
+                xs,
+                ys,
+                marker="o",
+                markersize=4.5,
+                linewidth=lw,
+                linestyle=ls,
+                color=cap_colors[pname],
+                label=f"{cap_labels[pname]} (SR0 {sr0:+.2f}, {a50_str})",
+            )
+
+        ax1.axhline(0.0, color="#374151", linewidth=0.9, linestyle=":")
+        ax1.set_xscale("log")
+        ax1.set_xticks([1, 10, 25, 50, 100, 250, 500, 1000])
+        ax1.get_xaxis().set_major_formatter(
+            matplotlib.ticker.FuncFormatter(lambda v, _: f"${int(v)}M" if v < 1000 else "$1B")
+        )
+        ax1.set_ylim(-0.07, 0.98)
+        ax1.set_xlabel("Assets Under Management (USD, log scale; Almgren-Chriss Y = 0.5)")
+        ax1.set_ylabel("Annualized Net Sharpe Ratio (2010–2025)")
+        ax1.set_title("A. Almgren–Chriss Capacity Curve (180 US Equities, 2010–2025)")
+        ax1.grid(True, which="major", alpha=0.8)
+        ax1.legend(loc="lower left", fontsize=7.6, framealpha=0.95)
+        ax1.spines["top"].set_visible(False)
+        ax1.spines["right"].set_visible(False)
+
+        # Panel B: Annual Net Dollar P&L ($M/yr) vs AUM
+        for pname in order:
+            curve = pols[pname]["all"]["curve"]
+            nz = [pt for pt in curve if pt["aum_millions"] >= 1.0]
+            xs = [pt["aum_millions"] for pt in nz]
+            pnls = [pt["ann_dollar_pnl_millions"] for pt in nz]
+            peak_m = pols[pname]["all"]["peak_ann_dollar_pnl_millions"]
+            peak_a = pols[pname]["all"]["peak_pnl_aum_millions"]
+            is_v3 = pname in ("premia_v3_impact_aware", "premia_v3_full", "gp_riccati")
+            lw = 2.3 if is_v3 else 1.7
+            ls = "-" if is_v3 else "--"
+            ax2.plot(
+                xs,
+                pnls,
+                marker="s",
+                markersize=4.5,
+                linewidth=lw,
+                linestyle=ls,
+                color=cap_colors[pname],
+                label=f"{cap_labels[pname]} (Peak ${peak_m:.2f}M/yr @ {_fmt_aum(peak_a)})",
+            )
+
+        ax2.axhline(0.0, color="#374151", linewidth=0.9, linestyle=":")
+        ax2.set_xscale("log")
+        ax2.set_xticks([1, 10, 25, 50, 100, 250, 500, 1000])
+        ax2.get_xaxis().set_major_formatter(
+            matplotlib.ticker.FuncFormatter(lambda v, _: f"${int(v)}M" if v < 1000 else "$1B")
+        )
+        ax2.set_ylim(-0.8, 10.7)
+        ax2.set_xlabel("Assets Under Management (USD, log scale)")
+        ax2.set_ylabel("Annualized Net Dollar P&L ($M / year)")
+        ax2.set_title("B. Dollar Capacity Envelope (Net P&L After Spread + Impact)")
+        ax2.grid(True, which="major", alpha=0.8)
+        ax2.legend(loc="upper left", fontsize=7.5, framealpha=0.95)
+        ax2.spines["top"].set_visible(False)
+        ax2.spines["right"].set_visible(False)
+
+        fig.tight_layout()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(out_path, dpi=130, bbox_inches="tight")
+        plt.close(fig)
+
+
+def plot_hybrid_risk_and_gp_riccati(v3_summary: dict[str, Any], out_path: Path) -> None:
+    """Figure 5 (v0.3): Hybrid PCA Risk Calibration + Multi-Period GP Riccati vs Myopic QP."""
+    hyb = v3_summary["experiments"]["hybrid_risk"]
+    gp = v3_summary["experiments"]["gp_riccati"]
+
+    with plt.rc_context({"text.parse_math": False}):
+        fig, (ax1, ax2) = plt.subplots(
+            1, 2, figsize=(13.8, 5.1), gridspec_kw={"width_ratios": [1.0, 1.18]}
+        )
+
+        # Panel A: Ex-Ante Volatility Calibration (Realized/Predicted Vol Ratio, ideal = 1.0)
+        k_pols = ["hybrid_pca_k0", "hybrid_pca_k3", "hybrid_pca_k5"]
+        groups = [
+            (
+                "US Eq\n(16y)",
+                lambda p: hyb["us_equities"]["runs"][p]["all"]["risk_calibration"]["vol_ratio"],
+            ),
+            (
+                "US Eq\n(OOS)",
+                lambda p: hyb["us_equities"]["runs"][p]["oos"]["risk_calibration"]["vol_ratio"],
+            ),
+            (
+                "KF49\n(50y)",
+                lambda p: hyb["kf49"]["runs"][p]["all"]["risk_calibration"]["vol_ratio"],
+            ),
+            (
+                "Synth:\nLinear",
+                lambda p: hyb["synthetic_fresh"]["stationary_linear_factor"][p]["risk_calibration"][
+                    "vol_ratio_mean"
+                ],
+            ),
+            (
+                "Synth:\nNull",
+                lambda p: hyb["synthetic_fresh"]["pure_null"][p]["risk_calibration"][
+                    "vol_ratio_mean"
+                ],
+            ),
+        ]
+        x = np.arange(len(groups))
+        w = 0.25
+        for j, kp in enumerate(k_pols):
+            vals = [fn(kp) for _, fn in groups]
+            offset = (j - 1) * w
+            bars = ax1.bar(
+                x + offset,
+                vals,
+                width=w,
+                color=COLORS.get(kp, "#333333"),
+                alpha=0.92,
+                label=LABELS.get(kp, kp),
+            )
+            for bar, v in zip(bars, vals):
+                if v is not None:
+                    ax1.text(
+                        bar.get_x() + bar.get_width() / 2.0,
+                        v + 0.003,
+                        f"{v:.2f}",
+                        ha="center",
+                        va="bottom",
+                        fontsize=7.2,
+                        color="#1F2937",
+                    )
+
+        ax1.axhline(
+            1.0,
+            color="#B45309",
+            linewidth=1.3,
+            linestyle="--",
+            zorder=5,
+            label="Ideal Calibration (1.00)",
+        )
+        ax1.set_xticks(x)
+        ax1.set_xticklabels([g for g, _ in groups], fontsize=8.4)
+        ax1.set_ylabel("Realized / Ex-Ante Volatility Ratio  std(r / sigma_hat)")
+        ax1.set_title("A. Hybrid Fundamental + Residual PCA Risk Calibration")
+        ax1.set_ylim(0.85, 1.15)
+        ax1.grid(True, axis="y", alpha=0.8)
+        ax1.legend(loc="upper right", fontsize=7.5, framealpha=0.95)
+        ax1.spines["top"].set_visible(False)
+        ax1.spines["right"].set_visible(False)
+
+        # Panel B: Multi-Period GP Riccati vs Myopic L1 Convex QP (1x & 3x spread costs + Synth)
+        comp_labels = [
+            "US Eq\n(16y 1x)",
+            "US Eq\n(16y 3x)",
+            "KF49\n(50y 1x)",
+            "KF49\n(50y 3x)",
+            "Synth\nLinear",
+            "Synth\nCrisis 3x",
+        ]
+        qp_vals = [
+            gp["us_equities"]["runs"]["1x"]["premia_v2_full"]["all"]["net_sharpe"],
+            gp["us_equities"]["runs"]["3x"]["premia_v2_full"]["all"]["net_sharpe"],
+            gp["kf49"]["runs"]["1x"]["premia_v2_full"]["all"]["net_sharpe"],
+            gp["kf49"]["runs"]["3x"]["premia_v2_full"]["all"]["net_sharpe"],
+            gp["synthetic_fresh"]["stationary_linear_factor"]["premia_v2_full"]["net_sharpe_mean"],
+            gp["synthetic_fresh"]["crisis_high_cost"]["premia_v2_full"]["net_sharpe_mean"],
+        ]
+        gp_vals = [
+            gp["us_equities"]["runs"]["1x"]["gp_riccati"]["all"]["net_sharpe"],
+            gp["us_equities"]["runs"]["3x"]["gp_riccati"]["all"]["net_sharpe"],
+            gp["kf49"]["runs"]["1x"]["gp_riccati"]["all"]["net_sharpe"],
+            gp["kf49"]["runs"]["3x"]["gp_riccati"]["all"]["net_sharpe"],
+            gp["synthetic_fresh"]["stationary_linear_factor"]["gp_riccati"]["net_sharpe_mean"],
+            gp["synthetic_fresh"]["crisis_high_cost"]["gp_riccati"]["net_sharpe_mean"],
+        ]
+        x2 = np.arange(len(comp_labels))
+        w2 = 0.35
+        b1 = ax2.bar(
+            x2 - w2 / 2,
+            qp_vals,
+            width=w2,
+            color=COLORS["premia_v2_full"],
+            alpha=0.92,
+            label="Myopic L1 QP + H_eff(t) (v2 Full)",
+        )
+        b2 = ax2.bar(
+            x2 + w2 / 2,
+            gp_vals,
+            width=w2,
+            color=COLORS["gp_riccati"],
+            alpha=0.92,
+            label="Exact Multi-Period GP (2013) Riccati",
+        )
+        for bars in (b1, b2):
+            for bar in bars:
+                h = bar.get_height()
+                ax2.text(
+                    bar.get_x() + bar.get_width() / 2.0,
+                    h + 0.04,
+                    f"{h:.2f}",
+                    ha="center",
+                    va="bottom",
+                    fontsize=7.3,
+                    color="#1F2937",
+                )
+        ax2.axhline(0.0, color="#374151", linewidth=0.9)
+        ax2.set_xticks(x2)
+        ax2.set_xticklabels(comp_labels, fontsize=8.3)
+        ax2.set_ylim(0.0, max(max(qp_vals), max(gp_vals)) * 1.15)
+        ax2.set_ylabel("Annualized Net Sharpe Ratio (Proportional Spread Costs)")
+        ax2.set_title("B. Multi-Period GP Riccati vs Single-Period L1 Convex QP")
+        ax2.grid(True, axis="y", alpha=0.8)
+        ax2.legend(loc="upper left", fontsize=7.8, framealpha=0.95)
+        ax2.spines["top"].set_visible(False)
+        ax2.spines["right"].set_visible(False)
+
+        fig.tight_layout()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(out_path, dpi=130, bbox_inches="tight")
+        plt.close(fig)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate Premia Lab benchmark figures.")
     parser.add_argument("--summary", type=Path, default=DEFAULT_SUMMARY)
+    parser.add_argument("--v3-summary", type=Path, default=DEFAULT_V3_SUMMARY)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     args = parser.parse_args(argv)
 
@@ -471,7 +757,17 @@ def main(argv: list[str] | None = None) -> int:
     plot_kf49_equity_and_ablation(summary, p1)
     plot_us_equities_oos_and_costs(summary, p2)
     plot_synthetic_stress_suite(summary, p3)
-    print(f"Generated figures:\n  {p1}\n  {p2}\n  {p3}")
+    generated = [p1, p2, p3]
+
+    if args.v3_summary is not None and args.v3_summary.exists():
+        v3_summary = json.loads(args.v3_summary.read_text())
+        p4 = args.out_dir / "capacity_curve_and_impact.png"
+        p5 = args.out_dir / "hybrid_risk_and_gp_riccati.png"
+        plot_capacity_curve_and_impact(v3_summary, p4)
+        plot_hybrid_risk_and_gp_riccati(v3_summary, p5)
+        generated.extend([p4, p5])
+
+    print("Generated figures:\n" + "\n".join(f"  {p}" for p in generated))
     return 0
 
 

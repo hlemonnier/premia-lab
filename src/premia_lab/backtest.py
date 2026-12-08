@@ -51,6 +51,12 @@ class BacktestResult:
     cost_multiplier: float
     quad_impact: float
     metadata: dict[str, Any] = field(default_factory=dict)
+    spread_costs: Optional[np.ndarray] = None
+    impact_costs: Optional[np.ndarray] = None
+    max_adv_participation: Optional[np.ndarray] = None
+    ex_ante_vol: Optional[np.ndarray] = None
+    aum: float = 0.0
+    impact_coeff: float = 0.5
 
 
 def _call_rebalance(
@@ -62,8 +68,13 @@ def _call_rebalance(
     drifted_positions: np.ndarray,
     trading_costs: np.ndarray,
     quad_impact: float = 0.0,
+    *,
+    adv: Optional[np.ndarray] = None,
+    sigma: Optional[np.ndarray] = None,
+    aum: float = 0.0,
+    impact_coeff: float = 0.5,
 ) -> np.ndarray:
-    """Dispatch cleanly to either PremiaPolicy v2 or legacy 5-arg policies.
+    """Dispatch cleanly to either PremiaPolicy v2/v3 or legacy 5-arg policies.
 
     Note on indexing:
     * ``observed_day`` is the close index ``t`` whose return ``R[t]`` was just observed
@@ -93,30 +104,33 @@ def _call_rebalance(
         if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
     ]
 
-    # v2 PremiaPolicy convention:
+    # v2/v3 PremiaPolicy & GarleanuPedersenPolicy convention:
     # rebalance(step_idx, forecast_bundle, history_returns, history_characteristics,
-    #           held_positions, costs, quad_impact=0.0)
+    #           held_positions, costs, quad_impact=0.0, adv=None, sigma=None,
+    #           aum=0.0, impact_coeff=None)
     # where step_idx == target_day == len(history_returns).
     if params and params[0] in ("step_idx", "day", "t", "target_day", "day_idx"):
+        extra_kwargs: dict[str, Any] = {}
         if "quad_impact" in sig.parameters:
-            out = rebal_fn(
-                target_day,
-                forecast_bundle,
-                returns_history,
-                characteristics_history,
-                drifted_positions,
-                trading_costs,
-                quad_impact=quad_impact,
-            )
-        else:
-            out = rebal_fn(
-                target_day,
-                forecast_bundle,
-                returns_history,
-                characteristics_history,
-                drifted_positions,
-                trading_costs,
-            )
+            extra_kwargs["quad_impact"] = quad_impact
+        if aum > 0.0:
+            if "adv" in sig.parameters and adv is not None:
+                extra_kwargs["adv"] = adv
+            if "sigma" in sig.parameters and sigma is not None:
+                extra_kwargs["sigma"] = sigma
+            if "aum" in sig.parameters:
+                extra_kwargs["aum"] = aum
+            if "impact_coeff" in sig.parameters:
+                extra_kwargs["impact_coeff"] = impact_coeff
+        out = rebal_fn(
+            target_day,
+            forecast_bundle,
+            returns_history,
+            characteristics_history,
+            drifted_positions,
+            trading_costs,
+            **extra_kwargs,
+        )
         return np.asarray(out, dtype=np.float64)
 
     # Legacy / baseline 5-arg convention:
@@ -198,6 +212,10 @@ def run_backtest(
     end_day: Optional[int] = None,
     precomputed_forecast: Any = None,
     precomputed_forecast_seconds: float = 0.0,
+    aum: float = 0.0,
+    adv: Optional[np.ndarray] = None,
+    sigma: Optional[np.ndarray] = None,
+    impact_coeff: float = 0.5,
 ) -> BacktestResult:
     """Execute a strictly causal close-to-close portfolio replay.
 
@@ -270,6 +288,36 @@ def run_backtest(
         raise ValueError("trading costs must be nonnegative.")
     if cost_multiplier < 0.0 or quad_impact < 0.0:
         raise ValueError("cost_multiplier and quad_impact must be nonnegative.")
+    if aum < 0.0 or impact_coeff < 0.0:
+        raise ValueError("aum and impact_coeff must be nonnegative.")
+
+    adv_slice: Optional[np.ndarray] = None
+    sigma_slice: Optional[np.ndarray] = None
+    use_sqrt_impact = aum > 0.0 and adv is not None and sigma is not None
+    if aum > 0.0 and (adv is None or sigma is None):
+        raise ValueError("Both adv and sigma must be provided when aum > 0.")
+    if adv is not None:
+        adv_arr = np.asarray(adv, dtype=np.float64)
+        if adv_arr.ndim == 1 and adv_arr.shape == (N,):
+            adv_slice = adv_arr
+        elif adv_arr.ndim == 2 and adv_arr.shape == (T_full, N):
+            adv_slice = adv_arr[:T]
+        else:
+            raise ValueError(f"adv must have shape ({N},) or ({T_full}, {N}), got {adv_arr.shape}.")
+        if not np.isfinite(adv_slice).all() or (adv_slice <= 0.0).any():
+            raise ValueError("adv must be finite and strictly positive.")
+    if sigma is not None:
+        sig_arr = np.asarray(sigma, dtype=np.float64)
+        if sig_arr.ndim == 1 and sig_arr.shape == (N,):
+            sigma_slice = sig_arr
+        elif sig_arr.ndim == 2 and sig_arr.shape == (T_full, N):
+            sigma_slice = sig_arr[:T]
+        else:
+            raise ValueError(
+                f"sigma must have shape ({N},) or ({T_full}, {N}), got {sig_arr.shape}."
+            )
+        if not np.isfinite(sigma_slice).all() or (sigma_slice < 0.0).any():
+            raise ValueError("sigma must be finite and nonnegative.")
 
     if market_returns is not None:
         mkt_full = np.asarray(market_returns, dtype=np.float64)
@@ -308,12 +356,17 @@ def run_backtest(
     all_weights = np.empty((n_steps, N), dtype=np.float64)
     gross_all = np.empty(n_steps, dtype=np.float64)
     fees_all = np.empty(n_steps, dtype=np.float64)
+    spread_all = np.empty(n_steps, dtype=np.float64)
+    impact_all = np.zeros(n_steps, dtype=np.float64)
+    max_part_all = np.zeros(n_steps, dtype=np.float64)
+    ex_ante_vol_all = np.full(n_steps, np.nan, dtype=np.float64)
     turnover_all = np.empty(n_steps, dtype=np.float64)
     rebalance_latencies = np.empty(n_steps, dtype=np.float64)
     alloc_calls = 0
     alloc_fallbacks = 0
     alloc_iters_sum = 0.0
     alloc_statuses: dict[str, int] = {}
+    trade_parts_list: list[np.ndarray] = []
 
     for step_i, observed_day in enumerate(range(start_day, T - 1)):
         day_ret = r_slice[observed_day]
@@ -328,6 +381,17 @@ def run_backtest(
         eff_cost_t = base_cost_t * float(cost_multiplier)
         policy_cost_t = eff_cost_t if policy_sees_effective_costs else base_cost_t
 
+        adv_t = (
+            (adv_slice[observed_day] if adv_slice.ndim == 2 else adv_slice)
+            if adv_slice is not None
+            else None
+        )
+        sigma_t = (
+            (sigma_slice[observed_day] if sigma_slice.ndim == 2 else sigma_slice)
+            if sigma_slice is not None
+            else None
+        )
+
         tic = time.perf_counter()
         target = _call_rebalance(
             policy=policy,
@@ -338,6 +402,10 @@ def run_backtest(
             drifted_positions=drifted,
             trading_costs=policy_cost_t,
             quad_impact=float(quad_impact),
+            adv=adv_t,
+            sigma=sigma_t,
+            aum=float(aum),
+            impact_coeff=float(impact_coeff),
         )
         rebalance_latencies[step_i] = time.perf_counter() - tic
 
@@ -352,6 +420,10 @@ def run_backtest(
                 alloc_iters_sum += float(alloc_info["iterations"])
             elif "iters" in alloc_info:
                 alloc_iters_sum += float(alloc_info["iters"])
+            if "ex_ante_vol" in alloc_info and alloc_info["ex_ante_vol"] is not None:
+                val_vol = float(alloc_info["ex_ante_vol"])
+                if np.isfinite(val_vol):
+                    ex_ante_vol_all[step_i] = val_vol
 
         if target.shape != (N,) or not np.isfinite(target).all():
             raise ValueError(
@@ -360,16 +432,35 @@ def run_backtest(
             )
 
         delta = target - drifted
-        day_turnover = float(np.abs(delta).sum())
+        abs_delta = np.abs(delta)
+        day_turnover = float(abs_delta.sum())
         if observed_day == start_day and free_first_trade:
+            spread_fee = 0.0
+            impact_fee = 0.0
             fee = 0.0
+            day_max_part = 0.0
         else:
-            fee = float(eff_cost_t @ np.abs(delta))
+            spread_fee = float(eff_cost_t @ abs_delta)
+            impact_fee = 0.0
             if quad_impact > 0.0:
-                fee += 0.5 * float(quad_impact) * float(delta @ delta)
+                impact_fee += 0.5 * float(quad_impact) * float(delta @ delta)
+            day_max_part = 0.0
+            if use_sqrt_impact and adv_t is not None and sigma_t is not None:
+                part = (float(aum) * abs_delta) / np.maximum(adv_t, 1.0)
+                impact_fee += float(
+                    np.sum(float(impact_coeff) * sigma_t * np.sqrt(part) * abs_delta)
+                )
+                day_max_part = float(np.max(part))
+                nz = part[abs_delta > 1e-12]
+                if nz.size > 0:
+                    trade_parts_list.append(nz)
+            fee = spread_fee + impact_fee
 
         all_weights[step_i] = target
         gross_all[step_i] = earned
+        spread_all[step_i] = spread_fee
+        impact_all[step_i] = impact_fee
+        max_part_all[step_i] = day_max_part
         fees_all[step_i] = fee
         turnover_all[step_i] = day_turnover
         positions = target
@@ -381,12 +472,22 @@ def run_backtest(
 
     gross = gross_all[score_offset:]
     fees = fees_all[score_offset:]
+    spread_scored = spread_all[score_offset:]
+    impact_scored = impact_all[score_offset:]
+    max_part_scored = max_part_all[score_offset:]
     net = gross - fees
     scored_weights = all_weights[score_offset:]
     scored_turnover = turnover_all[score_offset:]
     gross_exp = np.abs(scored_weights).sum(axis=1)
     net_exp = scored_weights.sum(axis=1)
     scored_mkt = mkt_slice[scored_indices]
+
+    # Strictly causal 1-day alignment: ex_ante_vol computed at close t-1 predicts gross[t]
+    if score_offset == 1:
+        aligned_vol = ex_ante_vol_all[:-1]
+    else:
+        aligned_vol = np.concatenate(([np.nan], ex_ante_vol_all[:-1]))
+    scored_ex_ante_vol = aligned_vol if np.isfinite(aligned_vol).any() else None
 
     rebal_total = float(rebalance_latencies.sum())
     avg_rebal_ms = 1000.0 * float(rebalance_latencies.mean())
@@ -399,6 +500,20 @@ def run_backtest(
             "fallback_rate": float(alloc_fallbacks / alloc_calls),
             "mean_iters": float(alloc_iters_sum / alloc_calls),
             "statuses": alloc_statuses,
+        }
+    if use_sqrt_impact:
+        all_parts = np.concatenate(trade_parts_list) if trade_parts_list else np.zeros(1)
+        meta["participation"] = {
+            "max_adv_participation": float(np.max(max_part_scored))
+            if max_part_scored.size
+            else 0.0,
+            "p99_daily_max_participation": (
+                float(np.percentile(max_part_scored, 99)) if max_part_scored.size else 0.0
+            ),
+            "p99_trade_participation": float(np.percentile(all_parts, 99)),
+            "pct_days_above_2pct_adv": (
+                float(100.0 * np.mean(max_part_scored > 0.02)) if max_part_scored.size else 0.0
+            ),
         }
 
     return BacktestResult(
@@ -422,6 +537,12 @@ def run_backtest(
         cost_multiplier=float(cost_multiplier),
         quad_impact=float(quad_impact),
         metadata=meta,
+        spread_costs=spread_scored,
+        impact_costs=impact_scored,
+        max_adv_participation=max_part_scored if use_sqrt_impact else None,
+        ex_ante_vol=scored_ex_ante_vol,
+        aum=float(aum),
+        impact_coeff=float(impact_coeff),
     )
 
 
@@ -453,4 +574,12 @@ def slice_result(result: BacktestResult, mask: np.ndarray) -> BacktestResult:
         cost_multiplier=result.cost_multiplier,
         quad_impact=result.quad_impact,
         metadata=dict(result.metadata),
+        spread_costs=result.spread_costs[m] if result.spread_costs is not None else None,
+        impact_costs=result.impact_costs[m] if result.impact_costs is not None else None,
+        max_adv_participation=(
+            result.max_adv_participation[m] if result.max_adv_participation is not None else None
+        ),
+        ex_ante_vol=result.ex_ante_vol[m] if result.ex_ante_vol is not None else None,
+        aum=result.aum,
+        impact_coeff=result.impact_coeff,
     )
