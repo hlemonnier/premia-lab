@@ -2,13 +2,17 @@
 
 Solves, for actual drifted holdings ``h``, expected returns ``mu``, diagonal +
 low-rank factor covariance ``Sigma = diag(d) + (B L)(B L)'``, linear one-way
-trading costs ``kappa >= 0``, and optional quadratic impact ``c2 >= 0``:
+trading costs ``kappa >= 0``, optional per-stock quadratic impact
+``0.5 * sum_i c2_i (w_i - h_i)^2``, and optional exact Almgren-Chriss
+3/2-power square-root market impact ``sum_i eta_i |w_i - h_i|^{3/2}``:
 
     maximize   mu' w - (gamma / 2) * (w' diag(d) w + ||L' B' w||_2^2)
                      - kappa' |w - h| - (1 / 2) * sum_i c2_i (w_i - h_i)^2
+                     - sum_i eta_i |w_i - h_i|^{3/2}
     subject to 1' w = net_target          (if dollar_neutral)
                b' w = beta_target         (if beta_neutral)
                |w_i| <= cap_i
+               |w_i - h_i| <= trade_cap_i (optional hard participation limit)
                ||w||_1 <= gross_cap       (embedded exactly in the convex dual)
 
 Dualization
@@ -16,16 +20,11 @@ Dualization
 Introducing ``z = M' w`` (where ``M = B L``), linear equality multipliers
 ``nu`` for ``C' w = c_eq``, and a nonnegative Lagrange multiplier ``tau >= 0``
 for the gross leverage cap ``||w||_1 <= gross_cap``, the inner maximization
-over ``w_i in [-cap_i, cap_i]`` separates across stocks into a strictly concave
-1D piecewise-quadratic problem with at most two kinks (``0`` and ``h_i``),
-admitting an exact vectorized O(1) closed-form solution.
-
-The convex dual ``g(lam, nu, tau)`` is minimized over ``R^r x R^p x R_+`` via
-damped projected Newton with Armijo backtracking, active-set handling for
-``tau >= 0``, and joint Newton polishing. A scale-safe duality-gap certificate
-checks finiteness, box bounds, equality constraints, gross leverage cap, and
-duality gap normalized by the economic objective scale (fixing the near-zero
-primal fallback bug of the legacy solver).
+over ``w_i in [lo_i, hi_i]`` separates across stocks into a strictly concave
+1D problem with at most two kinks (``0`` and ``h_i``), admitting an exact
+vectorized O(1) closed-form solution (linear in ``s`` when ``eta = 0``, and
+exact cancellation-free quadratic root in ``sqrt(|w_i - h_i|)`` when
+``eta > 0``).
 """
 from __future__ import annotations
 
@@ -52,7 +51,8 @@ def _as_vec(
 def _build_equality_constraints(
     n: int,
     movable: np.ndarray,
-    cap: np.ndarray,
+    lo: np.ndarray,
+    hi: np.ndarray,
     beta: np.ndarray | None,
     *,
     dollar_neutral: bool,
@@ -62,46 +62,57 @@ def _build_equality_constraints(
 ) -> tuple[np.ndarray, np.ndarray, list[str]]:
     """Build normalized, full-rank equality matrix ``C (n, p)`` and targets ``c_eq (p,)``.
 
-    Automatically detects collinearity (e.g., when all stocks have identical
-    beta = 1.0) and drops the redundant row after verifying target consistency.
+    Automatically detects collinearity (e.g., when all movable stocks have
+    identical beta = 1.0) and drops the redundant row after verifying target
+    consistency. Accounts for asymmetric box bounds ``[lo, hi]`` (including
+    stocks pinned by zero ``trade_cap`` at nonzero holdings).
     """
     cols: list[np.ndarray] = []
     targets: list[float] = []
     names: list[str] = []
 
+    def _attainable_range(vec: np.ndarray) -> tuple[float, float]:
+        min_v = float(np.sum(np.where(vec >= 0.0, vec * lo, vec * hi)))
+        max_v = float(np.sum(np.where(vec >= 0.0, vec * hi, vec * lo)))
+        return min_v, max_v
+
     if dollar_neutral:
         ones = np.ones(n, dtype=np.float64)
-        ones[~movable] = 0.0
-        max_att = float(np.sum(cap[movable]))
-        if abs(net_target) > max_att * (1.0 + 1e-12):
-            raise ValueError("net_target exceeds attainable gross range sum(cap)")
+        min_att, max_att = _attainable_range(ones)
+        tol_att = 1e-12 * max(abs(min_att), abs(max_att), 1.0)
+        if net_target < min_att - tol_att or net_target > max_att + tol_att:
+            raise ValueError("net_target exceeds attainable box range [sum(lo), sum(hi)]")
         cols.append(ones)
         targets.append(float(net_target))
         names.append("dollar")
 
     if beta_neutral and beta is not None:
         b = beta.copy()
-        b[~movable] = 0.0
         bscale = float(np.max(np.abs(b[movable]))) if np.any(movable) else 0.0
         if bscale > 1e-15:
             bn = b / bscale
             ct = float(beta_target) / bscale
-            max_att_b = float(np.abs(bn) @ cap)
-            if abs(ct) > max_att_b * (1.0 + 1e-12):
-                raise ValueError("beta_target exceeds attainable range sum(|b_i| cap_i)")
-            # Orthogonalize beta constraint against dollar constraint for O(1) conditioning
+            min_b, max_b = _attainable_range(bn)
+            tol_b = 1e-12 * max(abs(min_b), abs(max_b), 1.0)
+            if ct < min_b - tol_b or ct > max_b + tol_b:
+                raise ValueError("beta_target exceeds attainable box range for b'w")
+            # Orthogonalize beta constraint against dollar constraint on movable stocks
             if cols:
                 u = cols[0]
-                uu = float(u @ u)
-                alpha = float((u @ bn) / uu) if uu > 0.0 else 0.0
+                u_mov = u[movable]
+                bn_mov = bn[movable]
+                uu = float(u_mov @ u_mov)
+                alpha = float((u_mov @ bn_mov) / uu) if uu > 0.0 else 0.0
                 perp = bn - alpha * u
-                perp[~movable] = 0.0
-                rel_perp = float(np.linalg.norm(perp)) / max(float(np.linalg.norm(bn)), 1e-15)
+                rel_perp = float(np.linalg.norm(perp[movable])) / max(
+                    float(np.linalg.norm(bn_mov)), 1e-15
+                )
                 if rel_perp <= 1e-6:
                     # Betas are numerically constant across movable stocks -> redundant with 1'w
-                    if abs(alpha * targets[0] - ct) > 1e-5 * max(1.0, abs(ct)):
+                    fixed_contrib = float(np.sum(perp[~movable] * lo[~movable]))
+                    if abs(alpha * targets[0] + fixed_contrib - ct) > 1e-5 * max(1.0, abs(ct)):
                         raise ValueError(
-                            "infeasible constraints: betas are constant across stocks "
+                            "infeasible constraints: betas are constant across movable stocks "
                             "and beta_target conflicts with net_target"
                         )
                 else:
@@ -113,8 +124,10 @@ def _build_equality_constraints(
                 cols.append(bn)
                 targets.append(ct)
                 names.append("beta")
-        elif abs(beta_target) > 1e-12:
-            raise ValueError("nonzero beta_target is infeasible with zero movable betas")
+        else:
+            fixed_b = float(np.sum(b[~movable] * lo[~movable]))
+            if abs(beta_target - fixed_b) > 1e-12:
+                raise ValueError("beta_target is infeasible with zero movable betas")
 
     if not cols:
         return np.zeros((n, 0), dtype=np.float64), np.zeros(0, dtype=np.float64), []
@@ -130,12 +143,16 @@ def _solve_1d_primal(
     diag: np.ndarray,
     kappa: np.ndarray,
     tau: float,
-    cap: np.ndarray,
+    lo: np.ndarray,
+    hi: np.ndarray,
     movable: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
+    eta: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Exact O(N) vectorized maximizer of
-        ``s_i w_i - 0.5 * diag_i * w_i^2 - kappa_i |w_i - h_i| - tau |w_i|``
-    subject to ``|w_i| <= cap_i``, where ``diag_i > 0, kappa_i >= 0, tau >= 0``.
+        ``s_i w_i - 0.5 * diag_i * w_i^2 - kappa_i |w_i - h_i|
+          - eta_i |w_i - h_i|^{3/2} - tau |w_i|``
+    subject to ``lo_i <= w_i <= hi_i``, where ``diag_i > 0, kappa_i >= 0,
+    eta_i >= 0, tau >= 0``.
 
     Returns
     -------
@@ -143,29 +160,75 @@ def _solve_1d_primal(
         Optimal constrained weights.
     inner : (N,) bool
         Mask of stocks strictly in the smooth interior (nonzero derivative wrt ``s`` & ``tau``).
+    inv_curv : (N,)
+        Exact smooth primal sensitivity ``dw_i / ds_i = 1 / (-psi_i''(w_i))`` on ``inner``.
     """
     a = np.minimum(0.0, h)
     b = np.maximum(0.0, h)
     inv_d = 1.0 / diag
 
-    w_hi = (s - kappa - tau) * inv_d
-    w_lo = (s + kappa + tau) * inv_d
-    sigma_h = np.sign(h)  # +1 if h > 0, -1 if h < 0, 0 if h == 0
-    w_mid = (s + sigma_h * (kappa - tau)) * inv_d
+    if eta is None:
+        w_hi = (s - kappa - tau) * inv_d
+        w_lo = (s + kappa + tau) * inv_d
+        sigma_h = np.sign(h)  # +1 if h > 0, -1 if h < 0, 0 if h == 0
+        w_mid = (s + sigma_h * (kappa - tau)) * inv_d
 
-    in_hi = w_hi > b
-    in_lo = (~in_hi) & (w_lo < a)
-    in_mid = (~in_hi) & (~in_lo) & (w_mid > a) & (w_mid < b)
+        in_hi = w_hi > b
+        in_lo = (~in_hi) & (w_lo < a)
+        in_mid = (~in_hi) & (~in_lo) & (w_mid > a) & (w_mid < b)
 
-    # Global unconstrained maximizer across R
+        # Global unconstrained maximizer across R
+        w_mid_clamped = np.clip(w_mid, a, b)
+        w_raw = np.where(in_hi, w_hi, np.where(in_lo, w_lo, w_mid_clamped))
+
+        # Strict concavity on R => box-constrained maximizer is exact clip
+        wc = np.clip(w_raw, lo, hi)
+        wc = np.where(movable, wc, lo)
+        inner = (in_hi | in_lo | in_mid) & (wc > lo) & (wc < hi) & movable
+        return wc, inner, inv_d
+
+    # Exact closed-form 3/2-power Almgren-Chriss solution via cancellation-free quadratic in u:
+    #   diag * u^2 + 1.5 * eta * u = r   =>   u = 2*r / (1.5*eta + sqrt(2.25*eta^2 + 4*diag*r))
+    eta_15 = 1.5 * eta
+    eta_sq = eta_15 * eta_15
+    four_a = 4.0 * diag
+
+    def _pos_root_sq(r: np.ndarray) -> np.ndarray:
+        rp = np.maximum(r, 0.0)
+        denom = eta_15 + np.sqrt(eta_sq + four_a * rp)
+        u = np.where(rp > 0.0, (2.0 * rp) / np.maximum(denom, 1e-30), 0.0)
+        return u * u
+
+    ah = diag * h
+    r_hi = s - ah - kappa - tau
+    w_hi = h + _pos_root_sq(r_hi)
+
+    r_lo = ah - s - kappa - tau
+    w_lo = h - _pos_root_sq(r_lo)
+
+    sigma_h = np.sign(h)
+    r_mid = sigma_h * (ah - s) - kappa + tau
+    w_mid = h - sigma_h * _pos_root_sq(r_mid)
+
+    in_hi = (r_hi > 0.0) & (w_hi > b)
+    in_lo = (~in_hi) & (r_lo > 0.0) & (w_lo < a)
+    in_mid = (~in_hi) & (~in_lo) & (r_mid > 0.0) & (w_mid > a) & (w_mid < b)
+
     w_mid_clamped = np.clip(w_mid, a, b)
     w_raw = np.where(in_hi, w_hi, np.where(in_lo, w_lo, w_mid_clamped))
 
-    # Strict concavity on R => box-constrained maximizer is exact clip
-    wc = np.clip(w_raw, -cap, cap)
-    wc = np.where(movable, wc, 0.0)
-    inner = (in_hi | in_lo | in_mid) & (np.abs(wc) < cap) & movable
-    return wc, inner
+    wc = np.clip(w_raw, lo, hi)
+    wc = np.where(movable, wc, lo)
+    u_opt = np.sqrt(np.abs(wc - h))
+    inner = (in_hi | in_lo | in_mid) & (wc > lo) & (wc < hi) & movable & (u_opt > 0.0)
+    # Exact sensitivity: dw/ds = 1 / (diag + 0.75 * eta / u) = u / (diag * u + 0.75 * eta)
+    curv_den = diag * u_opt + 0.75 * eta
+    inv_curv = np.where(
+        eta > 0.0,
+        np.where(curv_den > 0.0, u_opt / np.maximum(curv_den, 1e-30), 0.0),
+        inv_d,
+    )
+    return wc, inner, inv_curv
 
 
 def allocate_portfolio(
@@ -181,6 +244,8 @@ def allocate_portfolio(
     *,
     gross_cap: float | None = None,
     quad_impact: np.ndarray | float = 0.0,
+    sqrt_impact: np.ndarray | float = 0.0,
+    trade_cap: np.ndarray | float | None = None,
     dollar_neutral: bool = True,
     net_target: float = 0.0,
     beta_neutral: bool = True,
@@ -234,7 +299,9 @@ def allocate_portfolio(
     d_v = _as_vec(d, "d", n)
     k_v = _as_vec(kappa, "kappa", n, broadcast=True)
     c2_v = _as_vec(quad_impact, "quad_impact", n, broadcast=True)
+    eta_v = _as_vec(sqrt_impact, "sqrt_impact", n, broadcast=True)
     cap_v = _as_vec(cap, "cap", n, broadcast=True)
+    tc_v = _as_vec(trade_cap, "trade_cap", n, broadcast=True) if trade_cap is not None else None
     beta_v = _as_vec(beta, "beta", n) if beta is not None else None
 
     B_m = np.asarray(B, dtype=np.float64)
@@ -249,25 +316,60 @@ def allocate_portfolio(
         raise ValueError("gamma must be positive and finite")
     if np.any(d_v <= 0.0):
         raise ValueError("specific variances must be strictly positive")
-    if np.any(k_v < 0.0) or np.any(c2_v < 0.0) or np.any(cap_v < 0.0):
-        raise ValueError("kappa, quad_impact, and cap must be nonnegative")
+    if np.any(k_v < 0.0) or np.any(c2_v < 0.0) or np.any(eta_v < 0.0) or np.any(cap_v < 0.0):
+        raise ValueError("kappa, quad_impact, sqrt_impact, and cap must be nonnegative")
+    if tc_v is not None and np.any(tc_v < 0.0):
+        raise ValueError("trade_cap must be nonnegative")
 
-    movable = cap_v > 0.0
+    has_sqrt = bool(np.any(eta_v > 0.0))
+    eta_arg: np.ndarray | None = eta_v if has_sqrt else None
+
+    if tc_v is None:
+        lo_v = -cap_v
+        hi_v = cap_v
+    else:
+        lo_raw = np.maximum(-cap_v, h_v - tc_v)
+        hi_raw = np.minimum(cap_v, h_v + tc_v)
+        # If drifted holding h_i lies outside [-cap_i, +cap_i] by more than tc_i,
+        # snap its feasible box cleanly to the nearest weight-cap boundary.
+        snap = np.clip(h_v, -cap_v, cap_v)
+        lo_v = np.where(lo_raw <= hi_raw, lo_raw, snap)
+        hi_v = np.where(lo_raw <= hi_raw, hi_raw, snap)
+
+    movable = (hi_v - lo_v) > 0.0
     if not np.any(movable):
-        bad_dollar = dollar_neutral and abs(net_target) > 1e-12
-        bad_beta = beta_neutral and abs(beta_target) > 1e-12
+        w0 = lo_v.copy()
+        bad_dollar = dollar_neutral and abs(float(np.sum(w0)) - net_target) > 1e-12
+        bad_beta = (
+            beta_neutral
+            and beta_v is not None
+            and abs(float(beta_v @ w0) - beta_target) > 1e-12
+        )
         if bad_dollar or bad_beta:
-            raise ValueError("nonzero equality target infeasible when all caps are zero")
-        w0 = np.zeros(n, dtype=np.float64)
+            raise ValueError("equality target infeasible when no assets are movable")
+        if gross_cap is not None and float(np.abs(w0).sum()) > float(gross_cap) * (1.0 + 1e-12):
+            raise ValueError("gross_cap infeasible when no assets are movable")
+        M0 = B_m @ L_m
+        fac0 = 0.5 * gamma * float((M0.T @ w0) @ (M0.T @ w0)) if M0.shape[1] > 0 else 0.0
+        dw0 = np.abs(w0 - h_v)
+        p32_0 = float(eta_v @ (dw0 * np.sqrt(dw0))) if has_sqrt else 0.0
+        primal0 = float(
+            mu_v @ w0
+            - 0.5 * gamma * float((d_v * w0) @ w0)
+            - fac0
+            - k_v @ dw0
+            - 0.5 * float((c2_v * (w0 - h_v)) @ (w0 - h_v))
+            - p32_0
+        )
         if info is not None:
             info.update(
                 status="ok",
                 gap=0.0,
                 factor_residual=0.0,
                 eq_residual=0.0,
-                gross=0.0,
+                gross=float(np.abs(w0).sum()),
                 gross_excess=0.0,
-                primal=float(-k_v @ np.abs(h_v) - 0.5 * (c2_v * h_v) @ h_v),
+                primal=primal0,
                 iterations=0,
             )
         return w0
@@ -279,14 +381,21 @@ def allocate_portfolio(
             raise ValueError("gross_cap must be finite and nonnegative")
         if dollar_neutral and abs(net_target) > G * (1.0 + 1e-12):
             raise ValueError("net_target exceeds gross_cap")
-        # If box caps already force ||w||_1 <= G, no gross constraint is needed.
-        if float(np.sum(cap_v)) <= G * (1.0 - 1e-12):
+        min_box_gross = float(
+            np.sum(np.where(lo_v > 0.0, lo_v, np.where(hi_v < 0.0, -hi_v, 0.0)))
+        )
+        if min_box_gross > G * (1.0 + 1e-12) + 1e-15:
+            raise ValueError("gross_cap is smaller than minimum attainable L1 norm inside box")
+        max_box_gross = float(np.sum(np.maximum(np.abs(lo_v), np.abs(hi_v))))
+        # If box bounds already force ||w||_1 <= G, no gross constraint is needed.
+        if max_box_gross <= G * (1.0 - 1e-12):
             use_gross = False
 
     C, c_eq, eq_names = _build_equality_constraints(
         n,
         movable,
-        cap_v,
+        lo_v,
+        hi_v,
         beta_v,
         dollar_neutral=dollar_neutral,
         net_target=net_target,
@@ -309,20 +418,28 @@ def allocate_portfolio(
     c2_const = -0.5 * float((c2_v * h_v) @ h_v)
 
     A_eq = np.hstack([M, C]) if (r + p) > 0 else np.zeros((n, 0), dtype=np.float64)
-    A_eq[~movable] = 0.0
+    if tc_v is None:
+        # Preserve exact v0.2 zeroing when all non-movable assets are pinned at 0
+        A_eq[~movable] = 0.0
     m_lin = r + p
     m_tot = m_lin + (1 if use_gross else 0)
     tau_idx = m_lin
 
-    eq_scale = max(float(np.max(np.abs(C).T @ cap_v)) if p > 0 else 1.0, 1.0)
+    box_mag = np.maximum(np.abs(lo_v), np.abs(hi_v))
+    eq_scale = max(float(np.max(np.abs(C).T @ box_mag)) if p > 0 else 1.0, 1.0)
     eq_tol = max(1e-13 * eq_scale, 1e-14)
     gross_tol = max(1e-11 * max(G, 1.0), 1e-12) if use_gross else float("inf")
 
     if m_tot == 0:
-        w, _ = _solve_1d_primal(mu_eff, h_v, diag, k_v, 0.0, cap_v, movable)
+        w, _, _ = _solve_1d_primal(mu_eff, h_v, diag, k_v, 0.0, lo_v, hi_v, movable, eta_arg)
+        dw = np.abs(w - h_v)
+        p32_val = float(eta_v @ (dw * np.sqrt(dw))) if has_sqrt else 0.0
         primal_val = float(
-            mu_v @ w - 0.5 * gamma * float((d_v * w) @ w)
-            - k_v @ np.abs(w - h_v) - 0.5 * float((c2_v * (w - h_v)) @ (w - h_v))
+            mu_v @ w
+            - 0.5 * gamma * float((d_v * w) @ w)
+            - k_v @ dw
+            - 0.5 * float((c2_v * (w - h_v)) @ (w - h_v))
+            - p32_val
         )
         if info is not None:
             info.update(
@@ -337,18 +454,25 @@ def allocate_portfolio(
             )
         return w
 
-    def primal_from_theta(theta: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    def primal_from_theta(
+        theta: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         s = mu_eff - (A_eq @ theta[:m_lin] if m_lin > 0 else 0.0)
         tau = float(theta[tau_idx]) if use_gross else 0.0
-        w, inner = _solve_1d_primal(s, h_v, diag, k_v, tau, cap_v, movable)
-        return w, s, inner
+        w, inner, inv_curv = _solve_1d_primal(
+            s, h_v, diag, k_v, tau, lo_v, hi_v, movable, eta_arg
+        )
+        return w, s, inner, inv_curv
 
     def dual_value(theta: np.ndarray, w: np.ndarray, s: np.ndarray) -> float:
         tau = float(theta[tau_idx]) if use_gross else 0.0
+        dw = np.abs(w - h_v)
+        p32 = float(eta_v @ (dw * np.sqrt(dw))) if has_sqrt else 0.0
         phi = (
             float(s @ w)
             - 0.5 * float((diag * w) @ w)
-            - float(k_v @ np.abs(w - h_v))
+            - float(k_v @ dw)
+            - p32
             - tau * float(np.abs(w).sum())
             + c2_const
         )
@@ -393,7 +517,7 @@ def allocate_portfolio(
 
     def solve_pass(theta_init: np.ndarray, iters: int) -> tuple[np.ndarray, np.ndarray, int]:
         theta = project_theta(theta_init.copy())
-        w, s, inner = primal_from_theta(theta)
+        w, s, inner, inv_curv = primal_from_theta(theta)
         val = dual_value(theta, w, s)
         n_it = 0
 
@@ -421,13 +545,13 @@ def allocate_portfolio(
             tau_frozen = use_gross and (theta[tau_idx] <= 0.0) and (g[tau_idx] >= 0.0)
             active_dim = m_lin if tau_frozen else m_tot
 
-            # Build generalized Hessian on active coordinates
+            # Build generalized Hessian on active coordinates (exact 3/2-power curvature!)
             if np.any(inner):
-                inv_di = 1.0 / diag[inner]
+                inv_di = inv_curv[inner]
                 if active_dim == m_lin:
                     Ai = A_eq[inner]
                 else:
-                    # Active tau column: sign(w_i) on inner set (d(w_i)/d(tau) = -sign(w_i)/diag_i)
+                    # Active tau column: sign(w_i) on inner set (dw_i/dtau = -sign(w_i)*inv_curv_i)
                     Ai = (
                         np.column_stack([A_eq[inner], np.sign(w[inner])])
                         if m_lin > 0
@@ -489,13 +613,13 @@ def allocate_portfolio(
             accepted = False
             for _ in range(55):
                 cand = project_theta(theta + t_step * step)
-                wc, sc, ic = primal_from_theta(cand)
+                wc, sc, ic, ivc = primal_from_theta(cand)
                 vc = dual_value(cand, wc, sc)
                 actual_dir = cand - theta
                 dir_deriv = float(g @ actual_dir)
                 armijo_rhs = val + 1e-4 * min(dir_deriv, 0.0) + 1e-15 * max(abs(val), 1.0)
                 if np.isfinite(vc) and vc <= armijo_rhs:
-                    theta, w, s, inner, val = cand, wc, sc, ic, vc
+                    theta, w, s, inner, inv_curv, val = cand, wc, sc, ic, ivc, vc
                     accepted = True
                     break
                 t_step *= 0.5
@@ -511,10 +635,10 @@ def allocate_portfolio(
                 moved = False
                 for alpha_sd in (1e-1, 1e-2, 1e-3, 1e-4, 1e-6, 1e-8, 1e-10):
                     cand = project_theta(theta + alpha_sd * sd)
-                    wc, sc, ic = primal_from_theta(cand)
+                    wc, sc, ic, ivc = primal_from_theta(cand)
                     vc = dual_value(cand, wc, sc)
                     if np.isfinite(vc) and vc < val:
-                        theta, w, s, inner, val = cand, wc, sc, ic, vc
+                        theta, w, s, inner, inv_curv, val = cand, wc, sc, ic, ivc, vc
                         moved = True
                         break
                 if not moved:
@@ -531,12 +655,14 @@ def allocate_portfolio(
         tau = float(theta[tau_idx]) if use_gross else 0.0
 
         # Exact primal objective
+        dw = np.abs(w - h_v)
         quad_spec = 0.5 * gamma * float((d_v * w) @ w)
         quad_fac = 0.5 * gamma * float((M.T @ w) @ (M.T @ w)) if r > 0 else 0.0
-        l1_cost = float(k_v @ np.abs(w - h_v))
+        l1_cost = float(k_v @ dw)
         l2_cost = 0.5 * float((c2_v * (w - h_v)) @ (w - h_v))
+        p32_cost = float(eta_v @ (dw * np.sqrt(dw))) if has_sqrt else 0.0
         lin_ret = float(mu_v @ w)
-        primal_val = lin_ret - quad_spec - quad_fac - l1_cost - l2_cost
+        primal_val = lin_ret - quad_spec - quad_fac - l1_cost - l2_cost - p32_cost
 
         # Exact analytical duality gap D(theta) - P(w)
         fac_gap = 0.5 * gamma * float(q @ q) if r > 0 else 0.0
@@ -549,16 +675,18 @@ def allocate_portfolio(
         scale_ref = max(
             abs(primal_val),
             abs(dual_val),
-            abs(lin_ret) + quad_spec + quad_fac + l1_cost + l2_cost,
+            abs(lin_ret) + quad_spec + quad_fac + l1_cost + l2_cost + p32_cost,
             1e-4,
         )
         max_eq = float(np.max(np.abs(eq_res))) if p > 0 else 0.0
         max_fac = float(np.max(np.abs(q))) if r > 0 else 0.0
 
         gap_tol = max(1e-8 * scale_ref, 1e-10)
+        box_tol = 1e-12 * np.maximum(box_mag, 1.0) + 1e-15
+        box_ok = bool(np.all(w >= lo_v - box_tol)) and bool(np.all(w <= hi_v + box_tol))
         ok = (
             bool(np.isfinite(w).all())
-            and bool(np.all(np.abs(w) <= cap_v * (1.0 + 1e-12) + 1e-15))
+            and box_ok
             and max_eq <= max(1e-8 * eq_scale, 1e-10)
             and gross_excess <= max(1e-7 * max(G, 1.0), 1e-9)
             and fac_gap <= gap_tol
@@ -626,6 +754,8 @@ def allocate_portfolio(
             cap_v,
             gross_cap=gross_cap,
             quad_impact=c2_v,
+            sqrt_impact=eta_v,
+            trade_cap=tc_v,
             dollar_neutral=dollar_neutral,
             net_target=net_target,
             beta_neutral=beta_neutral,
