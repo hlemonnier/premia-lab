@@ -13,9 +13,11 @@ Key upgrades over legacy N0:
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.linalg import eigh as scipy_eigh
 
 from .config import PremiaConfig
 from .transforms import build_design_matrix
@@ -32,6 +34,7 @@ class RiskSeries:
     vol_scale_common: np.ndarray  # (T,): conditional specific variance multiplier
     vol_scale_factor: np.ndarray  # (T, M): conditional factor variance multipliers
     shrinkage_intensity: np.ndarray  # (T,): OAS/LW shrinkage delta_t
+    pca_factors: np.ndarray | None = None  # (T, N, k_pca): causal latent residual factor roots
 
 
 def _fit_qlike_har(
@@ -149,6 +152,80 @@ def _psd_square_root(F: np.ndarray, scale: float = 1.0) -> np.ndarray:
     return Q * np.sqrt(np.maximum(ev, 0.0) * scale)
 
 
+def _extract_poet_pca(
+    R_corr: np.ndarray,
+    k: int,
+    t_eff: float,
+    dof_used: int = 1,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Extract top-``k`` Marchenko-Pastur / Donoho-Gavish-Johnstone shrunken latent factors.
+
+    Accounts for the ``dof_used`` cross-sectional degrees of freedom projected out
+    by the intercept + characteristic factor regression (so nonzero white-noise
+    residual eigenvalues have mean ``s_dof = N / N_eff`` rather than 1.0) and uses
+    the Johnstone (2001) Tracy-Widom finite-sample guard above the Marchenko-Pastur
+    bulk edge before applying continuous BBP/DGJ optimal shrinkage.
+
+    Returns
+    -------
+    U_corr : (N, k)
+        Standardized latent factor root (``C_pca = U_corr @ U_corr.T``).
+    r_diag : (N,)
+        Per-stock variance fraction explained by ``C_pca`` (bounded in ``[0, 0.90]``).
+    """
+    N = R_corr.shape[0]
+    n_eff = max(N - dof_used, 1)
+    if k <= 0 or N <= 2 or t_eff <= 2.0 or n_eff <= 1:
+        return np.zeros((N, k), dtype=np.float64), np.zeros(N, dtype=np.float64)
+
+    R_sym = 0.5 * (R_corr + R_corr.T)
+    try:
+        evals, evecs = scipy_eigh(R_sym, subset_by_index=[N - k, N - 1])
+    except Exception:
+        return np.zeros((N, k), dtype=np.float64), np.zeros(N, dtype=np.float64)
+
+    # Descending order
+    evals = evals[::-1]
+    evecs = evecs[:, ::-1]
+
+    s_dof = float(N) / float(n_eff)
+    q = float(n_eff) / max(float(t_eff), 1.0)
+    sqrt_q = math.sqrt(q)
+    mp_edge = (1.0 + sqrt_q) ** 2
+    # Johnstone (2001) Tracy-Widom scaling of top Wishart noise eigenvalue
+    tw_sd = (1.0 + sqrt_q) * ((1.0 + 1.0 / max(sqrt_q, 1e-6)) ** (1.0 / 3.0)) * (
+        max(float(t_eff), 1.0) ** (-2.0 / 3.0)
+    )
+    mp_thr = mp_edge + 2.0 * tw_sd
+
+    ell_opt = np.zeros(k, dtype=np.float64)
+    for j in range(k):
+        lam_norm = float(evals[j]) / s_dof
+        if lam_norm <= mp_thr:
+            continue
+        # Shift excess continuously from mp_thr so shrinkage hits 0 smoothly at threshold
+        lam_eff = mp_edge + (lam_norm - mp_thr)
+        delta = lam_eff - (1.0 + q)
+        disc = max(delta * delta - 4.0 * q, 0.0)
+        theta = 0.5 * (delta + math.sqrt(disc))
+        if theta <= 1e-12:
+            continue
+        cos2 = max(1.0 - q / (theta * theta), 0.0) / (1.0 + q / theta)
+        ell_opt[j] = max(s_dof * theta * cos2, 0.0)
+
+    if not np.any(ell_opt > 0.0):
+        return np.zeros((N, k), dtype=np.float64), np.zeros(N, dtype=np.float64)
+
+    U_corr = evecs * np.sqrt(ell_opt)[None, :]
+    r_diag = np.sum(U_corr * U_corr, axis=1)
+    max_r = float(np.max(r_diag))
+    if max_r > 0.90:
+        scale = 0.90 / max_r
+        U_corr = U_corr * math.sqrt(scale)
+        r_diag = r_diag * scale
+    return U_corr, r_diag
+
+
 def run_risk_model(
     returns: np.ndarray,
     characteristics: np.ndarray,
@@ -176,6 +253,10 @@ def run_risk_model(
     vol_scale_common = np.ones(T, dtype=np.float64)
     vol_scale_factor = np.ones((T, M), dtype=np.float64)
     shrinkage_intensity = np.zeros(T, dtype=np.float64)
+    k_pca = min(cfg.latent_pca_factors, max(N - 1, 0)) if cfg.latent_pca_factors > 0 else 0
+    pca_factors: np.ndarray | None = (
+        np.zeros((T, N, k_pca), dtype=np.float64) if cfg.latent_pca_factors > 0 else None
+    )
 
     if T <= 1:
         return RiskSeries(
@@ -186,6 +267,7 @@ def run_risk_model(
             vol_scale_common=vol_scale_common,
             vol_scale_factor=vol_scale_factor,
             shrinkage_intensity=shrinkage_intensity,
+            pca_factors=pca_factors,
         )
 
     # Slow EWMA accumulators
@@ -220,6 +302,18 @@ def run_risk_model(
     w_qlike_f = np.zeros(n_h + 1, dtype=np.float64)
     has_qlike_fit = False
     vol_warmup = 63
+
+    # Causal residual PCA / POET state (strictly zero-cost when latent_pca_factors == 0)
+    use_pca = k_pca > 0
+    if use_pca:
+        aP = 2.0 ** (-1.0 / cfg.pca_half_life)
+        S_pca = np.zeros((N, N), dtype=np.float64)
+        m_pca = np.zeros(N, dtype=np.float64)
+        wP = 0.0
+        wP2 = 0.0
+        U_corr_cur = np.zeros((N, k_pca), dtype=np.float64)
+        r_diag_cur = np.zeros(N, dtype=np.float64)
+        pca_warmup = 21
 
     # At row t = 1, only R[0] exists (no (X[s-1], R[s]) pair yet);
     # initialize specific variance causally from R[0] dispersion if available.
@@ -264,6 +358,34 @@ def run_risk_model(
         if s >= 2:
             cy[s] = float(np.mean(u2_s / np.maximum(d_slow, cfg.variance_floor)))
             fy[s] = f2_s / np.maximum(fv_slow, 1e-12)
+            if use_pca:
+                # Standardize residual using strictly causal d_slow (< s) before updating d_slow
+                z_u = np.clip(u_s / np.sqrt(np.maximum(d_slow, cfg.variance_floor)), -6.0, 6.0)
+                S_pca = aP * S_pca + np.outer(z_u, z_u)
+                m_pca = aP * m_pca + z_u
+                wP = aP * wP + 1.0
+                wP2 = (aP * aP) * wP2 + 1.0
+                if s >= pca_warmup and (s - pca_warmup) % cfg.pca_refit_step == 0:
+                    mean_p = m_pca / wP
+                    denom_p = wP - (wP2 / wP)
+                    if denom_p > 1e-9:
+                        C_pca = (S_pca - wP * np.outer(mean_p, mean_p)) / denom_p
+                    else:
+                        C_pca = S_pca / wP
+                    C_pca = 0.5 * (C_pca + C_pca.T)
+                    diag_p = np.maximum(np.diag(C_pca), 1e-12)
+                    inv_sd_p = 1.0 / np.sqrt(diag_p)
+                    R_pca = C_pca * np.outer(inv_sd_p, inv_sd_p)
+                    R_pca = np.clip(R_pca, -1.0, 1.0)
+                    np.fill_diagonal(R_pca, 1.0)
+                    t_eff_p = (wP * wP) / max(wP2, 1e-12)
+                    n_active_fac = int(np.count_nonzero(np.diag(A) > (1e-10 * max(sum_w, 1e-12))))
+                    U_raw, r_raw = _extract_poet_pca(
+                        R_pca, k_pca, t_eff_p, dof_used=n_active_fac + 2
+                    )
+                    pca_ramp = min(1.0, (s - pca_warmup + 1) / 42.0)
+                    U_corr_cur = U_raw * math.sqrt(pca_ramp)
+                    r_diag_cur = r_raw * pca_ramp
 
         # Update slow EWMA factor & specific accumulators
         S2 = aF * S2 + np.outer(f_s, f_s)
@@ -369,7 +491,12 @@ def run_risk_model(
         # Congruence scaling preserves factor correlations while adjusting marginal variances
         L_base = _psd_square_root(F_final, scale=cfg.factor_risk_scale)
         factor_cov_roots[t] = np.sqrt(m_fac)[:, None] * L_base
-        specific_var[t] = np.maximum(m_spec * d_slow, cfg.variance_floor)
+        spec_total = np.maximum(m_spec * d_slow, cfg.variance_floor)
+        if use_pca and pca_factors is not None:
+            pca_factors[t] = np.sqrt(spec_total)[:, None] * U_corr_cur
+            specific_var[t] = np.maximum(spec_total * (1.0 - r_diag_cur), cfg.variance_floor)
+        else:
+            specific_var[t] = spec_total
 
     return RiskSeries(
         factor_cov_roots=factor_cov_roots,
@@ -379,4 +506,5 @@ def run_risk_model(
         vol_scale_common=vol_scale_common,
         vol_scale_factor=vol_scale_factor,
         shrinkage_intensity=shrinkage_intensity,
+        pca_factors=pca_factors,
     )
