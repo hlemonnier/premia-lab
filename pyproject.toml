@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "premia-lab"
-version = "0.2.0"
+version = "0.3.0"
 description = "Characteristic-factor premia estimation, conditional risk modeling, and convex cost-aware portfolio construction."
 readme = "README.md"
 license = { file = "LICENSE" }

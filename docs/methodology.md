@@ -192,7 +192,78 @@ preventing spurious diagonal fallbacks when expected returns cross zero. Across 
 
 ---
 
-## 7. Evaluation Protocol & Statistical Inference (`metrics.py`)
+## 7. Institutional Extensions (v0.3)
+
+All v0.3 extensions leave every v0.2 alpha hyperparameter strictly untouched (zero retuning) and evaluate three orthogonal institutional axes: real-dollar AUM market-impact capacity (`$0` to `$1B`), ex-ante volatility calibration, and 5 fresh held-out synthetic seeds (`100..104`).
+
+### 7.1 Exact Closed-Form 3/2-Power Almgren–Chriss Impact & ADV Trade-Box Caps (`allocator.py`)
+At portfolio scale $A > 0$, realized daily execution cost splits into linear bid-ask spread plus Almgren–Chriss square-root market impact ($Y = 0.5$):
+
+$$
+f_{\text{spread},t} = \mathbf{c}_t^\top |\Delta \mathbf{w}_t|, \qquad
+f_{\text{impact},t} = \sum_{i=1}^N Y\,\sigma_{t-1,i}\sqrt{\frac{A\,|\Delta w_{t,i}|}{\max(\text{ADV}_{t-1,i}, 1)}}\,|\Delta w_{t,i}|.
+$$
+
+When `impact_aware=True`, the policy amortizes exact 3/2-power impact directly into the convex allocator with per-stock coefficient $\eta_i = Y\,\sigma_{t-1,i}\sqrt{A / \text{ADV}_{t-1,i}} / H_{\text{eff}}(t)$ and enforces hard daily volume participation limits $|\Delta w_{t,i}| \le \Delta_{\max,i} = 0.02 \cdot \text{ADV}_{t-1,i} / A$ by intersecting $[-w_{\max}, w_{\max}]$ with $[h_i - \Delta_{\max,i},\, h_i + \Delta_{\max,i}]$ into exact asymmetric box bounds $[\ell_i, u_i]$:
+
+$$
+\max_{w_i \in [\ell_i, u_i]} \; s_i w_i - \frac{1}{2}\tilde{d}_i w_i^2 - \kappa_i |w_i - h_i| - \eta_i |w_i - h_i|^{3/2} - \tau |w_i|.
+$$
+
+Setting the derivative with respect to $\delta_i = |w_i - h_i| > 0$ to zero yields a quadratic equation in $u = \sqrt{\delta_i}$:
+
+$$
+\tilde{d}_i u^2 + \frac{3}{2}\eta_i u - r_i = 0 \quad \Longrightarrow \quad
+u = \frac{2 r_i}{\frac{3}{2}\eta_i + \sqrt{\frac{9}{4}\eta_i^2 + 4\tilde{d}_i r_i}}, \qquad \delta_i = u^2,
+$$
+
+where $r_i > 0$ is the net marginal return exceeding the linear spread and gross-cap thresholds. This cancellation-free closed form is strictly convex, $O(N)$ vectorized, yields exact smooth interior sensitivity $\frac{\partial w_i}{\partial s_i} = \frac{u}{\tilde{d}_i u + \frac{3}{4}\eta_i}$ for the dual Newton Hessian, and retains exact duality-gap certification (`0` fallbacks across all `144,828` v0.3 capacity solves).
+
+### 7.2 Causal Hybrid Characteristic + Latent Residual PCA Risk (`risk.py`)
+When `latent_pca_factors = k > 0` (`default = 0` preserves v0.2 bit-exact), the risk engine augments characteristic factors with latent statistical factors extracted from a strictly causal demeaned EWMA correlation matrix $\mathbf{R}_{\text{corr},t}$ of volatility-standardized characteristic-model residuals (`pca_half_life=126`, `pca_refit_step=5`).
+
+Accounting for the cross-sectional degrees of freedom projected out by the intercept and characteristic regressions ($N_{\text{eff}} = N - \text{dof}$, $s_{\text{dof}} = N / N_{\text{eff}}$, aspect ratio $q = N_{\text{eff}} / T_{\text{eff}}$), the top-$k$ eigenpairs are tested against the Marchenko–Pastur bulk edge plus Johnstone's (2001) Tracy–Widom finite-sample guard:
+
+$$
+\lambda_+ = (1 + \sqrt{q})^2, \qquad
+\sigma_{\text{TW}} = (1 + \sqrt{q})\!\left(1 + \frac{1}{\sqrt{q}}\right)^{1/3} T_{\text{eff}}^{-2/3}, \qquad
+\lambda_{\text{thr}} = \lambda_+ + 2\sigma_{\text{TW}}.
+$$
+
+Eigenvalues below $\lambda_{\text{thr}}$ are zeroed (guaranteeing $0$ false spikes on pure white noise). Surviving spikes receive continuous BBP / Donoho–Gavish–Johnstone (2018) optimal shrinkage $\ell_j^\star = s_{\text{dof}}\,\theta_j \cos^2_j$, producing latent root $\mathbf{U}_{\text{pca},t}$ and total covariance
+
+$$
+\mathbf{\Sigma}_t = \mathbf{B}_{\text{risk},t} \mathbf{F}_t \mathbf{B}_{\text{risk},t}^\top + \mathbf{U}_{\text{pca},t}\mathbf{U}_{\text{pca},t}^\top + \operatorname{diag}(\mathbf{d}_{\text{resid},t}),
+$$
+
+with exact diagonal variance conservation $d_{\text{resid},i} = d_i (1 - r_{\text{diag},i})$ (capped at $r_{\text{diag},i} \le 0.90$) so per-stock variance is never double-counted. Ex-ante risk calibration is audited via `risk_calibration_stats` on $z_t = g_t / \hat{\sigma}_{t-1}$: volatility ratio $\operatorname{std}(z_t)$ (ideal `1.0`), $\mathbb{E}[z_t^2]$ (ideal `1.0`), Gaussian QLIKE loss, and $5\% / 1\%$ lower-tail VaR exceedance rates.
+
+### 7.3 Exact Multi-Period Gârleanu–Pedersen (2013) Riccati Policy (`gp_dynamic.py`)
+`GarleanuPedersenPolicy` solves the infinite-horizon discrete-time dynamic program (Gârleanu & Pedersen, 2013, Theorems 1–2):
+
+$$
+\max_{\{\mathbf{w}_s\}} \; \mathbb{E}_t \sum_{s \ge t} \rho^{s-t} \!\left[\mathbf{w}_s^\top \boldsymbol{\mu}_s - \frac{\gamma}{2}\mathbf{w}_s^\top \mathbf{\Sigma}\mathbf{w}_s - \frac{1}{2}(\mathbf{w}_s - \mathbf{w}_{s-1})^\top \mathbf{\Lambda}(\mathbf{w}_s - \mathbf{w}_{s-1})\right],
+$$
+
+with diagonal trading-cost matrix $\mathbf{\Lambda} > 0$, discount $\rho = 0.9998$, and AR(1) factor dynamics $\mathbb{E}_t[\mathbf{m}_{t+1,k}] = \phi_k \mathbf{m}_{t,k}$. Whitening $\tilde{\mathbf{S}} = \mathbf{\Lambda}^{-1/2}(\gamma\mathbf{\Sigma})\mathbf{\Lambda}^{-1/2} = \mathbf{Q}\operatorname{diag}(s_i)\mathbf{Q}^\top$ yields the exact closed-form positive-definite Riccati eigenvalues
+
+$$
+x_i = \frac{1}{2}\!\left((s_i - (1 - \rho)) + \sqrt{(s_i - (1 - \rho))^2 + 4 s_i}\right), \qquad \mathbf{X} = \mathbf{\Lambda}^{1/2}\mathbf{Q}\operatorname{diag}(x_i)\mathbf{Q}^\top \mathbf{\Lambda}^{1/2},
+$$
+
+matching `scipy.linalg.solve_discrete_are` to `~4e-16` while running ~60x faster. The optimal multi-period trading rule discounts each factor $k$ analytically by its persistence $\phi_k$:
+
+$$
+\mathbf{w}_t^\star = (\mathbf{\Lambda} + \mathbf{X})^{-1}\mathbf{\Lambda}\mathbf{h}_t + \sum_{k=1}^P \big((1 - \rho\phi_k)\mathbf{\Lambda} + \mathbf{X}\big)^{-1}\mathbf{m}_{t,k}.
+$$
+
+Dollar and shrunk-beta neutrality are enforced via Schur complement in the Bellman Hessian metric $\mathbf{G} = \mathbf{\Lambda} + \mathbf{X}$, falling cleanly into certified `allocate_portfolio` whenever box, ADV participation, or gross caps bind.
+
+**Empirical Synthesis (L1 Deadband vs. Smooth Impact):** Under zero-AUM proportional spreads, L1 no-trade deadbands (`premia_v2_full`) dominate quadratic GP on 2x/3x spread stress and `pure_null` because pure quadratic costs never form an exact zero-trade zone. Under institutional AUM (`$100M–$1B`), smooth impact control dominates: `gp_riccati` leads Locked OOS at `$1B` (`+0.463` SR, `$4.24M/yr`), while `premia_v3_impact_aware` combines *both* L1 no-trade deadbands and exact 3/2-power Almgren–Chriss impact (`+0.499` full SR, `$9.81M/yr` at `$1B`, `A_50% > $1B`).
+
+---
+
+## 8. Evaluation Protocol & Statistical Inference (`metrics.py`)
 
 * **Strict Split Hygiene**: `benchmarks/run_benchmarks.py` defaults to `--split dev_val`, physically excluding Locked OOS rows from policy inputs. Unlocking OOS (`--split all --allow-oos`) was performed **exactly once** after freezing `premia_v2_full`.
 * **Lo (2002) Autocorrelation-Adjusted Sharpe SE**: computes the Bartlett/Newey-West long-run variance of the daily Sharpe influence function $z_t = \frac{r_t - \mu}{\sigma} - \frac{\widehat{\text{SR}}_d}{2}\!\left(\frac{(r_t - \mu)^2}{\sigma^2} - 1\right)$ with automatic lag $\lfloor 4(n/100)^{2/9}\rfloor$.
@@ -202,7 +273,7 @@ preventing spurious diagonal fallbacks when expected returns cross zero. Across 
 
 ---
 
-## 8. Honest Limitations & Rejected Modeling Choices
+## 9. Honest Limitations & Rejected Modeling Choices
 
 1. **Survivorship Bias in US Equities**: Selecting $180$ liquid contemporary S&P 500 constituents continuously listed since `2009-01-01` introduces upward survivorship bias in passive long-only returns (and mild selection bias in cross-sectional spreads). Every claim is therefore evaluated jointly against the **50-year survivorship-free Ken French 49 Industry panel** (value-weighted CRSP portfolios including delistings).
 2. **Post-2015 Industry Return-Only Alpha Decay**: On Ken French 49 Industries (`2016–2025` Locked OOS), return-only signals decayed sharply (`legacy_n0` fell to `-0.431` SR, `baseline_ols` to `-0.734`). `premia_v2_full` causally detected the SNR drop via Empirical Bayes and GP attenuation, cutting exposure to `0.14x` gross and fees to `2.8 bps/yr` (`-1.19%` MaxDD, `-0.082` SR) while turning positive (`+0.437 / +0.440`) under 2x/3x fee stress.

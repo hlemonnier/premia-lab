@@ -38,7 +38,8 @@ flowchart LR
 * **50-Year Survivorship-Free Ken French 49 Industries (`1975–2025`, 12,857 scored days):** Full-sample Net Sharpe **`+0.993`** (Lo $t = +5.58$, Deflated SR = `1.000` at $N_{\text{trials}} = 14$, **FF5+Mom $\alpha = +1.19\%$/yr, NW $t = +5.10$**), MaxDD `-5.48%`, realized $\beta = 0.000$, crisis $\beta = +0.006$, and breakeven cost `4.14x`. Beats legacy v1 `legacy_n0` (`+0.345` SR) by **`+0.648`** (`95% CI [+0.303, +1.001], p = 0.001`). During the post-2015 return-only alpha drought (`2016–2025` Locked OOS), Empirical Bayes + GP attenuation causally cut gross leverage to `0.14x` and fee burn to `2.8 bps/yr` (`-0.082` SR, `-1.19%` MaxDD vs `legacy_n0`'s `-0.431` SR / `-6.37%` MaxDD), while turning **`+0.437 / +0.440`** under 2x/3x fee stress.
 * **16-Year Liquid US Large-Cap Equities (`2010–2025`, 180 stocks across 11 sectors; survivorship disclosed):** Monotonic Locked OOS (`2022–2025`) ablation progression from `baseline_ols` (`-0.296`) → `v2_base` (`+0.339`) → `v2_eb` (`+0.426`) → **`premia_v2_full` (`+0.524` Net SR)** with **zero beta** ($\beta = -0.003$, crisis $\beta = -0.020$), `-1.35%` MaxDD, `12.2 bps/yr` fees (`6.5x` lower than `legacy_n0`), and outright outperformance over `legacy_n0` at 2x (`+0.405` vs `+0.348`) and 3x (`+0.342` vs `+0.212`) costs.
 * **Multi-Regime Synthetic Stress Suite & Null Control:** On `pure_null` (zero true alpha), Empirical Bayes + GP calibration cuts annual fee burn **58x** (`133.0 → 2.3 bps/yr`, MaxDD `-10.3% → -1.5%`). Under `crisis_high_cost` (3x costs + 3x vol crashes), Net Sharpe rises from `+0.694` (`legacy_n0`) to **`+2.249`** (`premia_v2_full`).
-* **Convex Solver Reliability:** **`0` fallbacks across all `50,886` daily solves** (`12,858` KF49 + `4,023` US Equities + `34,005` synthetic; `~0.8–1.0 ms/day`).
+* **Institutional AUM Capacity & Market Impact (v0.3, `180 US Equities`, `$0..$1B`, Almgren–Chriss $Y = 0.5$):** Adding exact closed-form 3/2-power Almgren–Chriss impact and a `2%` ADV trade cap (`premia_v3_impact_aware`) slashes `$1B` impact **4.4x** (`134.3 → 30.8 bps/yr`), lifts 50%-Sharpe capacity $A_{50\%}$ from **`$242M` to `>$1B`**, and increases peak annual net dollar P&L **5.27x** over impact-naive v2 (`$9.81M/yr` vs `$1.86M/yr`) and **2.27x** over `legacy_n0` (`$4.31M/yr`). On `$1B` Locked OOS (`2022–2025`), exact multi-period `gp_riccati` leads (`+0.463` SR, `$4.24M/yr`, `1.30%` max ADV), while hybrid residual PCA (`k = 5`) tightens US-equity ex-ante `vol_ratio` from `1.057 → 1.018` and `1%` VaR exceedance from `1.54% → 1.17%`.
+* **Convex Solver Reliability:** **`0` fallbacks across all `50,886` v0.2 and `144,828` v0.3 daily solves** (`~0.8–1.4 ms/day`).
 
 ---
 
@@ -114,6 +115,40 @@ Zero survivorship bias (value-weighted CRSP portfolios including all delistings)
 
 ---
 
+## Institutional Extensions (v0.3): Capacity, Hybrid Risk & Multi-Period GP
+
+All v0.3 extensions keep v0.2 alpha hyperparameters strictly fixed (zero retuning) and are verified in [`results/v3_study_summary.json`](results/v3_study_summary.json) across real-dollar AUM capacity, ex-ante volatility calibration, and 5 fresh held-out synthetic seeds (`100..104`).
+
+### 1. Real US Equities AUM Capacity & Almgren–Chriss Impact (`180 stocks`, `$0..$1B`, $Y = 0.5$)
+
+Causal 21-day dollar ADV across the 180-stock universe has median `$271.2M/d` (`p10 = $136.0M/d`, `p90 = $802.5M/d`) over `2010–2025` and `$418.9M/d` over `2022–2025` OOS.
+
+![Almgren-Chriss AUM Capacity Curve and Dollar Capacity Envelope](docs/figures/capacity_curve_and_impact.png)
+
+| Policy (`2010–2025` Full) | SR@`$0` | SR@`$100M` | SR@`$500M` | SR@`$1B` | $A_{50\%}$ | Peak Net P&L/yr | `$1B` Spr / Imp (bp) | `$1B` Max / P99 ADV | Fallbacks |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `legacy_n0` (naive) | +0.920 | +0.639 | +0.291 | +0.029 | `$265M` | `$4.31M @ $500M` | 119.0 / 265.0 | 141.9% / 41.3% | n/a |
+| `premia_v2_full` (naive) | +0.620 | +0.422 | +0.175 | -0.010 | `$242M` | `$1.86M @ $500M` | 56.9 / 134.3 | 109.3% / 39.3% | `0/36,207` |
+| **`premia_v3_impact_aware`** | +0.620 | +0.529 | +0.504 | **+0.499** | **`>$1B`** | **`$9.81M @ $1B`** | **26.4 / 30.8** | **2.00% / 2.00%** | `0/36,207` |
+| **`gp_riccati`** | +0.586 | +0.542 | +0.500 | **+0.481** | **`>$1B`** | **`$9.72M @ $1B`** | 43.3 / 39.5 | **2.00% / 2.00%** | `0/36,207` |
+| `premia_v3_full` (PCA+AC) | +0.590 | +0.496 | +0.447 | +0.425 | **`>$1B`** | `$8.17M @ $1B` | 26.5 / 31.0 | **2.00% / 2.00%** | `0/36,207` |
+
+> **Locked OOS (`2022–2025`) at `$1B`:** `legacy_n0` collapses from `+0.578` (`$0`) to `+0.003` (`$0.08M/yr`, `13.62%` max ADV, $A_{50\%} = \$253\text{M}$). **`gp_riccati`** leads at `$1B` OOS (`+0.463` SR, `$4.24M/yr`, `1.30%` max ADV), followed by `premia_v3_impact_aware` (`+0.409` SR, `$3.69M/yr`, `2.00%` max ADV) and `premia_v2_full` (`+0.356` SR, `$3.36M/yr`, `7.72%` max ADV).
+
+### 2. Hybrid Residual PCA Risk Calibration & Multi-Period GP Riccati vs. Myopic L1 QP
+
+![Hybrid Residual PCA Risk Calibration and Multi-Period GP Riccati vs Myopic QP](docs/figures/hybrid_risk_and_gp_riccati.png)
+
+| Study / Panel | Comparison (`aum = 0`) | Baseline (`k = 0` / Myopic QP) | v0.3 Extension (`k = 5` PCA / GP Riccati) | Honest Takeaway |
+|---|---|---|---|---|
+| **Hybrid PCA** — US Eq (`16y` / `OOS`) | Ex-ante `vol_ratio` & `VaR 1%` | `1.057` (`1.54%`) / `1.039` (`1.80%`) | **`1.018` (`1.17%`) / `1.007` (`1.60%`)** | Monotonic risk calibration win (`QLIKE -13.393 → -13.440`); full SR flat (`+0.620 → +0.590`, $p = 0.70$), OOS softens (`+0.524 → +0.265`, $p = 0.08$) as neutralizing latent clusters trims sector tilts. |
+| **Hybrid PCA** — KF49 (`50y`) | MP + Tracy–Widom noise guard | SR `+0.993`, `vol_ratio = 1.014` | SR `+0.999`, `vol_ratio = 1.014` | MP+TW rejects spurious eigenvalues on industry portfolios (`k=3` and `k=5` identical). |
+| **Hybrid PCA** — Fresh Synth (`100..104`) | Planted 8-sector clusters | `stat` `+2.271`, `crisis` `+2.079`, `null` `2.7bp` | **`stat` `+2.385`, `crisis` `+2.121`, `null` `2.8bp`** | Recovers true latent sectors (MaxDD `-3.44% → -3.06%`) without inflating null turnover. |
+| **GP Riccati** — US Eq (`1x / 2x / 3x`) | Net SR (Gross SR @ 1x) | `+0.620 / +0.483 / +0.484` (`+0.885`) | `+0.586 / +0.376 / +0.203` (**`+0.897`**) | GP beats QP on Gross SR (OOS `+0.713` vs `+0.653`, MaxDD `-3.39%` vs `-5.11%`) and runs 1.7x–2.9x faster on KF49, but lacks an L1 no-trade deadband under 2x/3x proportional spreads and `pure_null` (`14.5bp` vs `2.7bp`). |
+| **GP Riccati** — KF49 (`1x / 2x / 3x`) | Net SR (OOS 1x) | `+0.993 / +0.637 / +0.436` (`-0.082`) | `+0.935 / +0.548 / +0.257` (**`+0.052`**) | Combined with capacity results: use L1 deadband + exact 3/2-power AC (`premia_v3_impact_aware`) to capture both spread suppression and institutional `$1B` capacity. |
+
+---
+
 ## Quick Start
 
 Core library requires only **Python ≥ 3.10**, `numpy`, and `scipy` (zero `scikit-learn` dependency).
@@ -127,9 +162,10 @@ pip install -e ".[dev]"
 pytest -v
 python examples/quickstart.py
 
-# 2. Reproduce full public-market benchmarks & regenerate figures (downloads Ken French + Yahoo Finance into data/)
+# 2. Reproduce full public-market benchmarks, v0.3 capacity/risk/GP study & all 5 figures
 pip install -e ".[benchmarks,dev]"
 python -m benchmarks.run_benchmarks --split all --allow-oos --output results/benchmark_summary.json
+python -m benchmarks.run_v3_study --output results/v3_study_summary.json
 python -m benchmarks.plot_results
 ```
 
@@ -157,12 +193,12 @@ print(f"Net SR: {summary['net_sharpe']:+.3f} | Beta: {summary['realized_beta']:+
 
 | Path | Description |
 |---|---|
-| [`src/premia_lab/`](src/premia_lab/) | Pure NumPy/SciPy core: `config`, `transforms`, `risk`, `premia`, `residuals`, `allocator`, `policy`, `backtest`, `metrics` |
-| [`benchmarks/`](benchmarks/) | Public data loaders (`kf49`, `us_equities`), causal feature/cost builders, 5-scenario synthetic suite, baselines (incl. optional `legacy_n0`), runner, and plotting |
+| [`src/premia_lab/`](src/premia_lab/) | Pure NumPy/SciPy core: `config`, `transforms`, `risk` (incl. hybrid POET PCA), `premia`, `residuals`, `allocator` (incl. 3/2-power AC impact & ADV caps), `gp_dynamic`, `policy`, `backtest`, `metrics` |
+| [`benchmarks/`](benchmarks/) | Public data loaders (`kf49`, `us_equities` + causal ADV), feature/cost builders, 5-scenario synthetic suite, baselines (incl. optional `legacy_n0`), `capacity`, `run_benchmarks`, `run_v3_study`, and `plot_results` |
 | [`examples/quickstart.py`](examples/quickstart.py) | Self-contained offline quickstart (~2s, pure NumPy/SciPy) |
-| [`results/benchmark_summary.json`](results/benchmark_summary.json) | Verified reproducible benchmark tables, bootstraps, and monthly equity series |
-| [`docs/methodology.md`](docs/methodology.md) | Complete mathematical specification, timing contract, statistical tests, and limitations |
-| [`tests/`](tests/) | Offline verification suite (65 tests): causality, convex allocator vs SciPy SLSQP, accounting golden fixtures, statistical metrics, model properties, and hygiene |
+| [`results/`](results/) | Verified reproducible JSON summaries (`benchmark_summary.json`, `v3_study_summary.json`) |
+| [`docs/methodology.md`](docs/methodology.md) | Complete mathematical specification (v0.2 + v0.3 extensions), timing contract, statistical tests, and limitations |
+| [`tests/`](tests/) | Offline verification suite (72 tests): causality, convex allocator vs SciPy SLSQP (incl. 3/2-power AC), POET PCA, GP Riccati vs `solve_discrete_are`, accounting, metrics, and hygiene |
 
 ---
 
