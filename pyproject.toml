@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,8 @@ name = "premia-lab"
 version = "0.3.0"
 description = "Characteristic-factor premia estimation, conditional risk modeling, and convex cost-aware portfolio construction."
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [{ name = "Hugo Lemonnier" }]
 keywords = [
