@@ -419,3 +419,33 @@ def test_gp_persistence_matched_cost_horizon_mechanics() -> None:
     p_off.rebalance(step, f_fast, R_fast[:step], X_fast[:step], held, costs)
     assert p_off.last_allocator_info["cost_horizon_eff"] == cfg.cost_horizon
     assert np.isnan(p_off.last_allocator_info["phi_eff"])
+
+
+def test_missing_returns_do_not_dilute_market_or_live_betas() -> None:
+    """Unlisted (NaN) names must not shrink the market return or inflate the other betas."""
+    rng = np.random.default_rng(1501)
+    T, N = 200, 80
+    mkt = rng.normal(0.0, 0.010, size=T)
+    true_beta = 1.0 + 0.30 * rng.standard_normal(N)
+    R = np.outer(mkt, true_beta) + rng.normal(0.0, 0.008, size=(T, N))
+    live = slice(N // 2, N)
+    R_missing = R.copy()
+    R_missing[:, : N // 2] = np.nan  # half of the universe is not listed yet
+
+    # Reference: the same live names observed alone, with nothing missing
+    beta_ref, var_ref = window_ols_beta_and_var(R[:, live])
+    beta, var = window_ols_beta_and_var(R_missing)
+    assert np.allclose(beta[live], beta_ref, rtol=0.0, atol=1e-12)
+    assert np.allclose(var[live], var_ref, rtol=0.0, atol=1e-12)
+
+    cfg = PremiaConfig(beta_window=60, beta_shrinkage=False)
+    betas_ref, _, market_ref = compute_causal_betas(R[:, live], cfg)
+    betas, _, market = compute_causal_betas(R_missing, cfg)
+    assert np.allclose(market, market_ref, rtol=0.0, atol=1e-15)
+    assert np.allclose(betas[:, live], betas_ref, rtol=0.0, atol=1e-12)
+
+    # A day with no observations at all stays finite
+    R_missing[150] = np.nan
+    betas_gap, _, market_gap = compute_causal_betas(R_missing, cfg)
+    assert market_gap[150] == 0.0
+    assert np.isfinite(betas_gap).all()
