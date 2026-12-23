@@ -733,6 +733,43 @@ def allocate_portfolio(
         ok, cert = certify(w, theta)
         status = "ok_after_cold_restart"
 
+    if not ok and not _fallback:
+        # When gamma * d * cap is tiny next to mu, the dual is almost piecewise linear and Newton
+        # stalls between kinks. Follow the optimum from an inflated (smoother) d down to the true d.
+        path: dict = {}
+        for scale in (1e6, 1e5, 1e4, 1e3, 1e2, 1e1):
+            try:
+                allocate_portfolio(
+                    mu_v,
+                    h_v,
+                    d_v * scale,
+                    B_m,
+                    L_m,
+                    beta_v,
+                    k_v,
+                    gamma,
+                    cap_v,
+                    gross_cap=gross_cap,
+                    quad_impact=c2_v,
+                    sqrt_impact=eta_v,
+                    trade_cap=tc_v,
+                    dollar_neutral=dollar_neutral,
+                    net_target=net_target,
+                    beta_neutral=beta_neutral,
+                    beta_target=beta_target,
+                    warm=path,
+                    max_iter=max_iter,
+                    tol=tol,
+                    _fallback=True,
+                )
+            except RuntimeError:
+                break
+        if "theta" in path:
+            w, theta, it4 = solve_pass(path["theta"], 2 * max_iter)
+            iters += it4
+            ok, cert = certify(w, theta)
+            status = "ok_after_continuation"
+
     if not ok:
         if _fallback:
             raise RuntimeError(

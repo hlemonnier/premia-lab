@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from scipy.optimize import minimize
+from scipy.optimize import linprog, minimize
 
 from premia_lab.allocator import allocate_portfolio
 
@@ -623,3 +623,45 @@ def test_allocator_near_collinear_betas_certify_cleanly(beta_spread: float) -> N
         assert info["eq_names"] == ["dollar"]
         assert abs(float(prob["beta"] @ w)) < 1e-6
     assert abs(info["gap"]) < 1e-9
+
+
+@pytest.mark.parametrize("beta", [[1.0, 1.0, 1.0, 1.0], [0.8, 1.1, 0.9, 1.2]])
+@pytest.mark.parametrize("mu", [[0.45, 0.10, -0.05, -0.30], [0.020, 0.005, -0.003, -0.015]])
+@pytest.mark.parametrize("cap, gross_cap", [(0.30, 0.50), (0.05, 0.16)])
+def test_allocator_vertex_optimum_is_certified_when_risk_term_is_negligible(
+    beta: list[float], mu: list[float], cap: float, gross_cap: float
+) -> None:
+    """Feasible problems whose optimum sits on caps must solve, not stall or use another model."""
+    n = 4
+    mu_v, beta_v = np.array(mu), np.array(beta)
+    info: dict = {}
+    w = allocate_portfolio(
+        mu_v,
+        np.zeros(n),
+        np.full(n, 1e-6),
+        np.zeros((n, 1)),
+        np.zeros((1, 1)),
+        beta_v,
+        kappa=0.0,
+        gamma=1.0,
+        cap=cap,
+        gross_cap=gross_cap,
+        info=info,
+    )
+    assert info["status"].startswith("ok"), info
+    assert abs(float(np.sum(w))) < 1e-9
+    assert abs(float(beta_v @ w)) < 1e-9
+    assert float(np.max(np.abs(w))) <= cap + 1e-10
+    assert float(np.sum(np.abs(w))) <= gross_cap + 1e-7
+
+    # With variance ~1e-6 the risk term is < 1e-6, so the LP optimum is the reference value
+    ref = linprog(
+        np.r_[-mu_v, mu_v],
+        A_ub=np.vstack([np.ones(2 * n)]),
+        b_ub=[gross_cap],
+        A_eq=np.vstack([np.r_[np.ones(n), -np.ones(n)], np.r_[beta_v, -beta_v]]),
+        b_eq=[0.0, 0.0],
+        bounds=(0.0, cap),
+    )
+    assert ref.status == 0
+    assert abs(float(mu_v @ w) - (-ref.fun)) < 1e-6
