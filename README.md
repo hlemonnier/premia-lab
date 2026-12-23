@@ -35,17 +35,17 @@ flowchart LR
 
 ### Headline Findings (v0.2 Core & v0.3 Extensions)
 
-* **50-Year Survivorship-Free Ken French 49 Industries (`1975–2025`, 12,857 scored days):** Full-sample Net Sharpe **`+0.993`** (Lo $t = +5.58$, Deflated SR = `1.000` at $N_{\text{trials}} = 14$, **FF5+Mom $\alpha = +1.19\%$/yr, NW $t = +5.10$**), MaxDD `-5.48%`, realized $\beta = 0.000$, crisis $\beta = +0.006$, and breakeven cost `4.14x`. Beats legacy v1 `legacy_n0` (`+0.345` SR) by **`+0.648`** (`95% CI [+0.303, +1.001], p = 0.001`). During the post-2015 return-only alpha drought (`2016–2025` Locked OOS), Empirical Bayes + GP attenuation causally cut gross leverage to `0.14x` and fee burn to `2.8 bps/yr` (`-0.082` SR, `-1.19%` MaxDD vs `legacy_n0`'s `-0.431` SR / `-6.37%` MaxDD), while turning **`+0.437 / +0.440`** under 2x/3x fee stress.
+* **50-Year Survivorship-Free Ken French 49 Industries (`1975–2025`, 12,857 scored days):** Full-sample Net Sharpe **`+0.993`** (Lo $t = +5.58$, Deflated SR = `1.000` at $N_{\text{trials}} = 14$, **FF5+Mom $\alpha = +1.18\%$/yr, NW $t = +5.10$**), MaxDD `-5.48%`, realized $\beta = 0.000$, crisis $\beta = +0.006$, and breakeven cost `4.14x`. Beats legacy v1 `legacy_n0` (`+0.345` SR) by **`+0.648`** (`95% CI [+0.303, +1.001], p = 0.001`). During the post-2015 return-only alpha drought (`2016–2025` Locked OOS), Empirical Bayes + GP attenuation causally cut gross leverage to `0.14x` and fee burn to `2.8 bps/yr` (`-0.082` SR, `-1.19%` MaxDD vs `legacy_n0`'s `-0.431` SR / `-6.36%` MaxDD), while turning **`+0.437 / +0.440`** under 2x/3x fee stress.
 * **16-Year Liquid US Large-Cap Equities (`2010–2025`, 180 stocks across 11 sectors; survivorship disclosed):** Monotonic Locked OOS (`2022–2025`) ablation progression from `baseline_ols` (`-0.296`) → `v2_base` (`+0.339`) → `v2_eb` (`+0.426`) → **`premia_v2_full` (`+0.524` Net SR)** with **zero beta** ($\beta = -0.003$, crisis $\beta = -0.020$), `-1.35%` MaxDD, `12.2 bps/yr` fees (`6.5x` lower than `legacy_n0`), and outright outperformance over `legacy_n0` at 2x (`+0.405` vs `+0.348`) and 3x (`+0.342` vs `+0.212`) costs.
 * **Multi-Regime Synthetic Stress Suite & Null Control:** On `pure_null` (zero true alpha), Empirical Bayes + GP calibration cuts annual fee burn **58x** (`133.0 → 2.3 bps/yr`, MaxDD `-10.3% → -1.5%`). Under `crisis_high_cost` (3x costs + 3x vol crashes), Net Sharpe rises from `+0.694` (`legacy_n0`) to **`+2.249`** (`premia_v2_full`).
 * **Institutional AUM Capacity & Market Impact (v0.3, `180 US Equities`, `$0..$1B`, Almgren–Chriss $Y = 0.5$):** Adding exact closed-form 3/2-power Almgren–Chriss impact and a `2%` ADV trade cap (`premia_v3_impact_aware`) slashes `$1B` impact **4.4x** (`134.3 → 30.8 bps/yr`), lifts 50%-Sharpe capacity $A_{50\%}$ from **`$242M` to `>$1B`**, and increases peak annual net dollar P&L **5.27x** over impact-naive v2 (`$9.81M/yr` vs `$1.86M/yr`) and **2.27x** over `legacy_n0` (`$4.31M/yr`). On `$1B` Locked OOS (`2022–2025`), exact multi-period `gp_riccati` leads (`+0.463` SR, `$4.24M/yr`, `1.30%` max ADV), while hybrid residual PCA (`k = 5`) tightens US-equity ex-ante `vol_ratio` from `1.057 → 1.018` and `1%` VaR exceedance from `1.54% → 1.17%`.
-* **Convex Solver Reliability:** **`0` fallbacks across all `50,886` v0.2 and `144,828` v0.3 daily solves** (`~0.8–1.4 ms/day`).
+* **Convex Solver Reliability:** **`1` fallback in `407,088` v0.2 daily solves** at 1x cost across all eight presets (KF49 `premia_v2_quadratic`; `premia_v2_full` had none in `50,886`) and none in `144,828` v0.3 capacity solves (`1.5–3.0 ms/day` on the v0.2 real panels).
 
 ---
 
 ## Reproducible Public-Market Benchmarks
 
-All tables below are generated directly from [`results/benchmark_summary.json`](results/benchmark_summary.json) (v0.2) and [`results/v3_study_summary.json`](results/v3_study_summary.json) (`experiments.readme_overlay`, v0.3). Locked OOS splits were evaluated **once** after freezing `premia_v2_full` (`CB`). Deflated Sharpe Ratios (DSR) use the exact cumulative trial count $N_{\text{trials}} = 14$ ($10$ ablation/baseline runs + $4$ Garleanu-Pedersen calibration checks conducted strictly on Dev+Val).
+All tables below are generated directly from [`results/benchmark_summary.json`](results/benchmark_summary.json) (v0.2) and [`results/v3_study_summary.json`](results/v3_study_summary.json) (`experiments.readme_overlay`, v0.3). Locked OOS splits were evaluated **once** after freezing `premia_v2_full` (`CB`). Deflated Sharpe Ratios (DSR) use the exact cumulative trial count $N_{\text{trials}} = 14$ ($10$ ablation/baseline runs + $4$ Garleanu-Pedersen calibration checks conducted strictly on Dev+Val). The `v0.3 ext.` rows reuse $N_{\text{trials}} = 14$ without counting the v0.3 specifications themselves, so their DSRs are upper bounds.
 
 ### 1. Survivorship-Free Ken French 49 Industries (`1975–2025`, 12,857 scored days)
 
@@ -58,11 +58,11 @@ Zero survivorship bias (value-weighted CRSP portfolios including all delistings)
 | `equal_weight` | +1.009 | +0.532 | +0.853 | +0.758 | +0.833 | +5.36 | 1.000 | -0.45 (-0.92) | -54.95 | +0.964 / +0.952 | 0.0 | — |
 | `rank_ls` | +0.483 | +0.193 | +0.380 | +0.282 | +0.352 | +2.31 | 0.780 | +0.41 (+0.80) | -27.71 | -0.011 / -0.017 | 89.5 | +0.153 / +0.023 |
 | `ridge_diag` | +0.252 | -0.231 | +0.097 | -0.377 | -0.017 | -0.12 | 0.031 | -1.71 (-1.62) | -74.12 | +0.009 / +0.023 | 468.9 | -0.356 / -0.282 |
-| `legacy_n0` (v1) | +0.627 | -0.139 | +0.479 | -0.431 | +0.345 | +2.22 | 0.766 | -0.17 (-0.62) | -14.00 | +0.057 / +0.058 | 204.7 | -0.518 / -0.437 |
-| `baseline_ols` | +0.334 | -0.511 | +0.168 | -0.734 | +0.035 | +0.22 | 0.069 | -0.21 (-0.56) | -28.24 | -0.003 / -0.006 | 222.3 | -0.797 / -0.689 |
+| `legacy_n0` (v1) | +0.627 | -0.139 | +0.479 | -0.431 | +0.345 | +2.22 | 0.766 | -0.16 (-0.62) | -14.00 | +0.057 / +0.058 | 204.7 | -0.518 / -0.437 |
+| `baseline_ols` | +0.334 | -0.511 | +0.168 | -0.734 | +0.035 | +0.22 | 0.069 | -0.21 (-0.55) | -28.24 | -0.003 / -0.006 | 222.3 | -0.797 / -0.689 |
 | `premia_v2_base` | +0.550 | -0.275 | +0.395 | -0.340 | +0.290 | +1.75 | 0.631 | +0.70 (+1.34) | -23.78 | -0.014 / -0.019 | 430.0 | -0.500 / -0.390 |
 | `premia_v2_eb` | +0.669 | +0.153 | +0.585 | +0.168 | +0.530 | +3.20 | 0.980 | +1.22 (+2.92) | -11.43 | -0.004 / +0.001 | 323.7 | +0.051 / +0.508 |
-| **`premia_v2_full`** | **+1.317** | +0.064 | **+1.125** | **-0.082** | **+0.993** | **+5.58** | **1.000** | **+1.19 (+5.10)** | **-5.48** | **-0.000 / +0.006** | **41.2** | **+0.437 / +0.440** |
+| **`premia_v2_full`** | **+1.317** | +0.064 | **+1.125** | **-0.082** | **+0.993** | **+5.58** | **1.000** | **+1.18 (+5.10)** | **-5.48** | **-0.000 / +0.006** | **41.2** | **+0.437 / +0.440** |
 | `premia_v2_no_condvol` | +1.282 | +0.141 | +1.105 | -0.024 | +0.978 | +5.47 | 1.000 | +1.12 (+5.02) | -4.74 | -0.001 / +0.005 | 40.7 | +0.497 / +0.091 |
 | `premia_v2_no_beta_shrink` | +1.249 | +0.062 | +1.065 | -0.013 | +0.944 | +5.36 | 1.000 | +1.15 (+4.88) | -5.29 | +0.000 / +0.006 | 42.4 | +0.512 / +0.560 |
 | `premia_v2_with_residuals` | +1.322 | +0.058 | +1.128 | -0.067 | +0.998 | +5.62 | 1.000 | +1.19 (+5.14) | -5.48 | -0.000 / +0.006 | 41.0 | +0.417 / +0.501 |
@@ -87,15 +87,15 @@ Zero survivorship bias (value-weighted CRSP portfolios including all delistings)
 | Policy | Dev SR | Val SR | Dev+Val SR | **Locked OOS SR** | Full 16y SR | Lo $t$ (OOS / 16y) | DSR (16y) | **FF6 $\alpha$% (NW $t$, OOS / DV)** | MaxDD% (OOS / 16y) | OOS $\beta$ / Crisis $\beta$ | OOS Fee bps | 2x / 3x **OOS** SR |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | `equal_weight` | +1.037 | +1.251 | +1.090 | +0.799 | +1.014 | +1.65 / +4.11 | 0.988 | +2.29 (+1.16) / +2.95 (+4.00) | -24.73 / -32.41 | +1.059 / +1.062 | 0.0 | — |
-| `rank_ls` | +0.458 | -0.138 | +0.209 | +0.179 | +0.200 | +0.38 / +0.88 | 0.174 | -0.81 (-0.37) / -0.20 (-0.22) | -7.47 / -12.55 | +0.049 / +0.011 | 38.0 | +0.113 / +0.047 |
+| `rank_ls` | +0.458 | -0.138 | +0.209 | +0.179 | +0.200 | +0.38 / +0.88 | 0.174 | -0.80 (-0.37) / -0.20 (-0.22) | -7.47 / -12.55 | +0.049 / +0.011 | 38.0 | +0.113 / +0.047 |
 | `ridge_diag` | -0.387 | -0.807 | -0.523 | -0.339 | -0.470 | -0.72 / -2.07 | 0.000 | -2.83 (-0.77) / -3.81 (-2.05) | -20.37 / -49.16 | +0.121 / -0.015 | 251.1 | -0.516 / -0.763 |
-| `legacy_n0` (v1) | +1.233 | +0.247 | +1.013 | +0.578 | +0.920 | +1.23 / +3.71 | 0.972 | +0.86 (+0.85) / +1.37 (+1.77) | -2.39 / -6.57 | +0.081 / +0.067 | 79.1 | +0.348 / +0.212 |
+| `legacy_n0` (v1) | +1.233 | +0.247 | +1.013 | +0.578 | +0.920 | +1.23 / +3.71 | 0.972 | +0.85 (+0.85) / +1.37 (+1.77) | -2.39 / -6.57 | +0.081 / +0.067 | 79.1 | +0.348 / +0.212 |
 | `baseline_ols` | +0.863 | -1.217 | +0.540 | -0.296 | +0.394 | -0.60 / +1.65 | 0.434 | -0.66 (-0.63) / +1.69 (+1.76) | -3.86 / -15.58 | +0.027 / -0.022 | 55.9 | -0.483 / -0.614 |
-| `premia_v2_base` | +0.717 | -0.963 | +0.471 | +0.339 | +0.441 | +0.68 / +1.82 | 0.510 | +0.83 (+0.61) / +2.05 (+1.75) | -4.49 / -12.51 | -0.020 / -0.080 | 86.5 | +0.206 / +0.065 |
+| `premia_v2_base` | +0.717 | -0.963 | +0.471 | +0.339 | +0.441 | +0.68 / +1.82 | 0.510 | +0.82 (+0.61) / +2.05 (+1.75) | -4.49 / -12.51 | -0.020 / -0.080 | 86.5 | +0.206 / +0.065 |
 | `premia_v2_eb` | +0.722 | -0.147 | +0.611 | +0.426 | +0.562 | +0.91 / +2.26 | 0.694 | +0.36 (+0.75) / +1.76 (+2.17) | -1.64 / -5.84 | -0.003 / -0.023 | 15.2 | +0.253 / +0.363 |
 | **`premia_v2_full`** | +0.769 | +0.071 | +0.665 | **+0.524** | +0.620 | +1.14 / +2.49 | 0.770 | **+0.41 (+0.92) / +1.71 (+2.42)** | **-1.35 / -5.11** | **-0.003 / -0.020** | **12.2** | **+0.405 / +0.342** |
 | `premia_v2_no_condvol` | +0.800 | +0.303 | +0.706 | +0.314 | +0.630 | +0.69 / +2.56 | 0.782 | +0.19 (+0.54) / +1.70 (+2.62) | -1.19 / -3.64 | -0.004 / -0.018 | 8.8 | +0.415 / +0.457 |
-| `premia_v2_with_residuals` | +0.772 | -0.025 | +0.662 | +0.501 | +0.615 | +1.09 / +2.45 | 0.764 | +0.39 (+0.87) / +1.70 (+2.41) | -1.35 / -5.03 | -0.003 / -0.021 | 12.2 | +0.397 / +0.346 |
+| `premia_v2_with_residuals` | +0.772 | -0.025 | +0.662 | +0.501 | +0.615 | +1.09 / +2.45 | 0.764 | +0.39 (+0.87) / +1.70 (+2.40) | -1.35 / -5.03 | -0.003 / -0.021 | 12.2 | +0.397 / +0.346 |
 | `premia_v2_quadratic` | +1.136 | -0.192 | +0.964 | +0.795 | +0.898 | +1.51 / +3.82 | 0.968 | +0.73 (+1.42) / +2.51 (+3.37) | -1.45 / -4.61 | -0.003 / -0.014 | 17.1 | +0.664 / +0.389 |
 | `premia_v3_hybrid_risk` *(v0.3 ext.)* | +0.740 | +0.512 | +0.664 | +0.265 | +0.590 | +0.60 / +2.41 | 0.733 | +0.15 (+0.35) / +1.60 (+2.42) | -1.63 / -5.48 | -0.002 / -0.012 | 13.5 | +0.198 / +0.320 |
 | `gp_riccati` *(v0.3 ext.)* | +0.776 | -0.595 | +0.631 | +0.483 | +0.586 | +1.03 / +2.37 | 0.728 | +0.41 (+0.89) / +1.59 (+2.22) | -1.37 / -3.39 | -0.003 / -0.018 | 22.0 | +0.328 / +0.191 |
@@ -206,7 +206,7 @@ print(f"Net SR: {summary['net_sharpe']:+.3f} | Beta: {summary['realized_beta']:+
 | [`examples/quickstart.py`](examples/quickstart.py) | Self-contained offline quickstart (~2s, pure NumPy/SciPy) |
 | [`results/`](results/) | Verified reproducible JSON summaries (`benchmark_summary.json`, `v3_study_summary.json`) |
 | [`docs/methodology.md`](docs/methodology.md) | Complete mathematical specification (v0.2 + v0.3 extensions), timing contract, statistical tests, and limitations |
-| [`tests/`](tests/) | Offline verification suite (72 tests): causality, convex allocator vs SciPy SLSQP (incl. 3/2-power AC), POET PCA, GP Riccati vs `solve_discrete_are`, accounting, metrics, and hygiene |
+| [`tests/`](tests/) | Offline verification suite (92 tests): causality, convex allocator vs SciPy SLSQP (incl. 3/2-power AC), POET PCA, GP Riccati vs `solve_discrete_are`, accounting, metrics, published numbers vs `results/`, and hygiene |
 
 ---
 

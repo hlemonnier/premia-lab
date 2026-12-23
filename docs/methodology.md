@@ -185,10 +185,12 @@ where $\tilde{d}_i = \gamma_{\text{eff}} d_i + c_{2,i}$ and $s_i = \mu_i + c_{2,
 The smooth convex dual $g(\boldsymbol{\lambda}, \boldsymbol{\nu}, \tau)$ is minimized over $\mathbb{R}^M \times \mathbb{R}^p \times \mathbb{R}_+$ via damped projected Newton with Armijo backtracking, active-set updates on $\tau \ge 0$, Levenberg-Marquardt regularization for kink escape, and joint polishing. Every solve is checked by a **scale-safe duality-gap certificate**:
 
 $$
-|D(\boldsymbol{\lambda}, \boldsymbol{\nu}, \tau) - P(\mathbf{w})| \le \text{tol} \cdot \max\!\left(|P(\mathbf{w})|,\; |D|,\; s_{\text{ref}},\; 10^{-8}\right),
+|D(\boldsymbol{\lambda}, \boldsymbol{\nu}, \tau) - P(\mathbf{w})| \le \max\!\left(10^{-8} \max\!\left(|P(\mathbf{w})|,\; |D|,\; s_{\text{ref}},\; 10^{-4}\right),\; 10^{-10}\right),
 $$
 
-preventing spurious diagonal fallbacks when expected returns cross zero. Across all $50{,}886$ solves in the benchmark suite, the solver achieved **100% first-pass certification (`0` fallbacks)** in `~0.8–1.0 ms/day`.
+preventing spurious diagonal fallbacks when expected returns cross zero. Across all $407{,}088$ v0.2 solves at 1x cost in the benchmark suite there was `1` fallback (KF49 `premia_v2_quadratic`), at `1.5–3.0 ms/day` on the real panels.
+
+If Newton stalls because $\gamma_{\text{eff}}\, d_i\, w_{\max}$ is tiny next to $\mu_i$ (the dual is then almost piecewise linear), the solver follows the optimum from an inflated $\mathbf{d}$ down to the true one before resorting to the matched-diagonal fallback.
 
 ---
 
