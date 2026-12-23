@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
+import pytest
 from scipy.linalg import solve_discrete_are
 from scipy.optimize import minimize
 
@@ -12,6 +13,7 @@ from premia_lab.allocator import allocate_portfolio
 from premia_lab.backtest import run_backtest
 from premia_lab.gp_dynamic import gp_unconstrained_step, solve_gp_riccati
 from premia_lab.metrics import capacity_summary, risk_calibration_stats, summarize_backtest
+from premia_lab.policy import _ensure_feasible_trade_cap
 
 
 def _solve_v3_reference_scipy(
@@ -655,3 +657,59 @@ def test_metrics_v3_risk_calibration_and_capacity_summary() -> None:
     assert summ["ann_spread_bps"] > 0.0 and summ["ann_impact_bps"] > 0.0
     assert "max_adv_participation" in summ and summ["max_adv_participation"] <= 0.02 + 1e-9
     assert "risk_calibration" in summ and np.isfinite(summ["risk_calibration"]["qlike"])
+
+
+def test_adv_trade_caps_relax_until_dollar_and_beta_are_jointly_feasible() -> None:
+    """Caps that allow each neutrality constraint alone, but not both, must be relaxed."""
+    beta = np.array([0.5, 1.0, 1.0, 1.5])
+    held = np.array([0.02, -0.02, 0.02, -0.02])  # dollar-neutral, beta exposure -0.02
+    cap = np.full(4, 0.05)
+    cfg = PremiaConfig()
+    # Restoring beta while staying dollar-neutral buys stock 3 against stock 0:
+    # b'dw <= (1.5 - 0.5) * tc, so every per-stock cap must reach 0.02.
+    tc = _ensure_feasible_trade_cap(held, cap, np.full(4, 0.0055), beta, cfg)
+    assert tc is not None
+    assert np.all(tc >= 0.02)
+    assert np.all(tc <= 0.04 + 1e-15)  # smallest doubling that works, not "uncapped"
+
+    # Caps that already work are returned untouched
+    wide = np.full(4, 0.021)
+    assert np.array_equal(_ensure_feasible_trade_cap(held, cap, wide, beta, cfg), wide)
+
+    # Betas equal up to noise make the beta row redundant, so it must not loosen tight caps
+    flat = 1.0 + 1e-8 * np.array([1.0, -1.0, 1.0, -1.0])
+    tight = np.full(4, 1e-9)
+    assert np.array_equal(_ensure_feasible_trade_cap(held, cap, tight, flat, cfg), tight)
+
+
+@pytest.mark.parametrize("policy_cls", [PremiaPolicy, GarleanuPedersenPolicy])
+@pytest.mark.parametrize("seed", [4, 5, 6])
+def test_impact_aware_rebalance_from_non_neutral_book_does_not_crash(
+    policy_cls: type, seed: int
+) -> None:
+    """Taking over a beta-exposed $10B book under 2% ADV caps must return a neutral portfolio."""
+    rng = np.random.default_rng(seed)
+    T, N, K = 110, 15, 2
+    X = rng.standard_normal((T, N, K))
+    R = np.outer(rng.normal(3e-4, 0.012, T), 1.0 + 0.3 * rng.standard_normal(N))
+    R += rng.normal(0.0, 0.018, size=(T, N))
+    policy = policy_cls.from_preset("premia_v3_impact_aware", min_training_days=40)
+    bundle = policy.forecast(R, X)
+    adv = 10.0 ** rng.uniform(7.5, 9.5, N)
+    held = 0.02 * rng.standard_normal(N)
+    held = np.clip(held - held.mean(), -0.05, 0.05)
+    w = policy.rebalance(
+        T - 1,
+        bundle,
+        R[: T - 1],
+        X[: T - 1],
+        held,
+        np.full(N, 5e-4),
+        adv=adv,
+        sigma=np.full(N, 0.018),
+        aum=1e10,
+    )
+    assert policy.last_allocator_info["status"].startswith("ok")
+    assert abs(float(np.sum(w))) < 1e-8
+    assert abs(float(bundle.betas[T - 1] @ w)) < 1e-8
+    assert float(np.max(np.abs(w))) <= 0.05 + 1e-10

@@ -193,9 +193,22 @@ def _ensure_feasible_trade_cap(
     beta: np.ndarray,
     cfg: PremiaConfig,
 ) -> np.ndarray | None:
-    """Return ``raw_tc`` unchanged if feasible, else minimally relax for constraint feasibility."""
+    """Return ``raw_tc`` unchanged if feasible, else minimally relax for constraint feasibility.
+
+    Dollar and beta neutrality are checked jointly: the box attains both targets iff
+    ``a * net + b * beta_target`` lies in the range of ``sum_i (a + b * beta_i) w_i`` for every
+    direction ``(a, b)``, and it suffices to test directions where one ``a + b * beta_i`` is zero.
+    Numerically constant betas make the beta row redundant, as in :func:`allocate_portfolio`.
+    """
     tc = np.asarray(raw_tc, dtype=np.float64)
     snap = np.clip(held, -cap, cap)
+    distinct = np.linalg.norm(beta - beta.mean()) > 1e-6 * np.linalg.norm(beta)
+    if cfg.dollar_neutral and cfg.beta_neutral and distinct:
+        a, b = np.r_[1.0, -beta], np.r_[0.0, np.ones(beta.size)]
+    else:
+        a, b = np.array([cfg.dollar_neutral, 0.0]), np.array([0.0, cfg.beta_neutral])
+    coef = a[:, None] + b[:, None] * beta[None, :]
+    target = a * cfg.net_target + b * cfg.beta_target
     for mult in (1.0, 2.0, 4.0, 8.0, 32.0, 128.0):
         cand = tc * mult
         lo_raw = np.maximum(-cap, held - cand)
@@ -203,17 +216,11 @@ def _ensure_feasible_trade_cap(
         lo = np.where(lo_raw <= hi_raw, lo_raw, snap)
         hi = np.where(lo_raw <= hi_raw, hi_raw, snap)
 
-        ok = True
-        if cfg.dollar_neutral:
-            sum_lo = float(np.sum(lo))
-            sum_hi = float(np.sum(hi))
-            if sum_lo > cfg.net_target + 1e-12 or sum_hi < cfg.net_target - 1e-12:
-                ok = False
-        if ok and cfg.beta_neutral:
-            min_b = float(np.sum(np.where(beta >= 0.0, beta * lo, beta * hi)))
-            max_b = float(np.sum(np.where(beta >= 0.0, beta * hi, beta * lo)))
-            if min_b > cfg.beta_target + 1e-12 or max_b < cfg.beta_target - 1e-12:
-                ok = False
+        at_lo, at_hi = coef * lo, coef * hi
+        ok = bool(
+            np.all(np.minimum(at_lo, at_hi).sum(axis=1) <= target + 1e-12)
+            and np.all(np.maximum(at_lo, at_hi).sum(axis=1) >= target - 1e-12)
+        )
         if ok:
             min_g = float(np.sum(np.where(lo > 0.0, lo, np.where(hi < 0.0, -hi, 0.0))))
             if min_g > cfg.gross_cap + 1e-12:
