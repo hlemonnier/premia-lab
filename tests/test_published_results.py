@@ -1,10 +1,16 @@
-"""Published numbers must match ``results/``."""
+"""Published numbers must match ``results/`` and the documented commands must reproduce them."""
 from __future__ import annotations
 
+import datetime as dt
+import importlib.util
 import json
 import re
+import shlex
+import sys
+import types
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -118,3 +124,86 @@ def test_solver_reliability_claims_match_results() -> None:
     for text in (bullet, paragraph.replace("{,}", ",")):
         assert f"{calls:,}" in text
         assert re.search(rf"`{fallbacks}` fallback", text)
+
+
+def _stub_panel(name: str, *, ohlcv: bool):
+    from benchmarks.data_loader import MarketPanel
+
+    rng = np.random.default_rng(7)
+    days = [dt.date(2020, 1, 1) + dt.timedelta(days=i) for i in range(305)]
+    dates = np.array([d.isoformat() for d in days], dtype="U10")
+    T, N = len(days), 6
+    market = rng.normal(3e-4, 0.010, T)
+    returns = np.outer(market, 1.0 + 0.2 * rng.standard_normal(N)) + rng.normal(0, 0.01, (T, N))
+    bounds = {"dev": (260, 274), "val": (275, 289), "oos": (290, 304)}
+    bounds |= {"dev_val": (260, 289), "all": (260, 304)}
+    extra = {}
+    if ohlcv:
+        close = 100.0 * np.cumprod(1.0 + returns, axis=0)
+        extra = {
+            "high": 1.01 * close,
+            "low": 0.99 * close,
+            "close": close,
+            "adj_close": close,
+            "volume": np.full((T, N), 3e6),
+        }
+    return MarketPanel(
+        name=name,
+        dates=dates,
+        tickers=[f"S{i}" for i in range(N)],
+        returns=returns,
+        factors={"Mkt-RF": market, "SMB": rng.normal(0.0, 0.005, T)},
+        rf=np.full(T, 1e-4),
+        market_returns=returns.mean(axis=1),
+        splits={k: (str(dates[a]), str(dates[b])) for k, (a, b) in bounds.items()},
+        **extra,
+    )
+
+
+def test_documented_benchmark_command_reproduces_the_published_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Run the README command on stub panels: same policies, DSR trials and plot inputs."""
+    if importlib.util.find_spec("requests") is None:  # only needed for downloads
+        monkeypatch.setitem(sys.modules, "requests", types.ModuleType("requests"))
+    import benchmarks.run_benchmarks as runner
+
+    monkeypatch.setattr(
+        runner, "load_kf49_panel", lambda: _stub_panel("kf49_industries", ohlcv=False)
+    )
+    monkeypatch.setattr(
+        runner, "load_us_equities_panel", lambda: _stub_panel("us_equities", ohlcv=True)
+    )
+    monkeypatch.setattr(runner, "evaluate_synthetic_suite", lambda *a, **k: {"scenarios": {}})
+    monkeypatch.setattr(
+        runner,
+        "evaluate_legacy_toy_multiseed",
+        lambda *a, **k: {"n_seeds": 0, "days": 0, "stocks": 0, "policies": {}},
+    )
+
+    command = re.search(r"^python -m benchmarks\.run_benchmarks (.+)$", README, re.MULTILINE)
+    assert command
+    argv = shlex.split(command.group(1))
+    output = tmp_path / "summary.json"
+    argv[argv.index("--output") + 1] = str(output)
+    # Keep it fast: no scikit-learn baseline, and only the 1x cost runs checked below
+    assert runner.main([*argv, "--no-legacy", "--cost-multipliers", "1.0"]) == 0
+    report = json.loads(output.read_text())
+
+    published = SUMMARY["results"]
+    assert set(published["kf49"]["runs"]["1x"]) - {"legacy_n0"} <= set(report["policies"])
+    assert report["n_trials_dsr"] == SUMMARY["evaluation_protocol"]["n_trials_dsr"]
+    for panel in ("kf49", "us_equities"):
+        equity = report["results"][panel]["monthly_equity_1x"]
+        plotted = set(published[panel]["monthly_equity_1x"]["series"]) - {"legacy_n0"}
+        assert plotted <= set(equity["series"])
+        assert all(len(s) == len(equity["dates"]) for s in equity["series"].values())
+
+
+def test_documented_install_covers_the_documented_v3_study() -> None:
+    """``run_v3_study`` evaluates legacy_n0 unless --no-legacy, so it needs the legacy extra."""
+    block = README[README.index("# 2. Reproduce full") :]
+    block = block[: block.index("```")]
+    study = next(line for line in block.splitlines() if "run_v3_study" in line)
+    install = next(line for line in block.splitlines() if line.startswith("pip install"))
+    assert "--no-legacy" in study or "legacy" in install

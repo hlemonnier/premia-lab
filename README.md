@@ -171,13 +171,13 @@ pytest -v
 python examples/quickstart.py
 
 # 2. Reproduce full public-market benchmarks, v0.3 capacity/risk/GP study & all 5 figures
-pip install -e ".[benchmarks,dev]"
-python -m benchmarks.run_benchmarks --split all --allow-oos --output results/benchmark_summary.json
+pip install -e ".[benchmarks,legacy,dev]"
+python -m benchmarks.run_benchmarks --policies all --n-trials 14 --split all --allow-oos --output results/benchmark_summary.json
 python -m benchmarks.run_v3_study --output results/v3_study_summary.json
 python -m benchmarks.plot_results
 ```
 
-*(To include the optional legacy v1 `legacy_n0` baseline in benchmark replays, install `pip install -e ".[benchmarks,legacy,dev]"`.)*
+*(To skip the optional legacy v1 `legacy_n0` baseline and its scikit-learn dependency, drop the `legacy` extra and pass `--no-legacy` to both runners.)*
 
 ### Minimal Python API
 
@@ -206,7 +206,7 @@ print(f"Net SR: {summary['net_sharpe']:+.3f} | Beta: {summary['realized_beta']:+
 | [`examples/quickstart.py`](examples/quickstart.py) | Self-contained offline quickstart (~2s, pure NumPy/SciPy) |
 | [`results/`](results/) | Verified reproducible JSON summaries (`benchmark_summary.json`, `v3_study_summary.json`) |
 | [`docs/methodology.md`](docs/methodology.md) | Complete mathematical specification (v0.2 + v0.3 extensions), timing contract, statistical tests, and limitations |
-| [`tests/`](tests/) | Offline verification suite (92 tests): causality, convex allocator vs SciPy SLSQP (incl. 3/2-power AC), POET PCA, GP Riccati vs `solve_discrete_are`, accounting, metrics, published numbers vs `results/`, and hygiene |
+| [`tests/`](tests/) | Offline verification suite (94 tests): causality, convex allocator vs SciPy SLSQP (incl. 3/2-power AC), POET PCA, GP Riccati vs `solve_discrete_are`, accounting, metrics, published numbers vs `results/`, and hygiene |
 
 ---
 
