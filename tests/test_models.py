@@ -1,6 +1,8 @@
 """Model equivariance, warmup safety, null control, signal recovery, and config fidelity tests."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -86,8 +88,18 @@ def test_stock_permutation_equivariance(preset: str) -> None:
 
     step = 165
     w1 = p1.rebalance(step, f1, R[:step], X[:step], held, costs)
-    w2 = p2.rebalance(step, f2, R_p[:step], X_p[:step], held[perm], costs[perm])
-    assert float(np.max(np.abs(w2 - w1[perm]))) < 1e-11
+    permuted_args = (R_p[:step], X_p[:step], held[perm], costs[perm])
+
+    # The allocator itself is equivariant to machine precision on exactly permuted forecasts
+    by_stock = ("expected_returns", "betas", "raw_betas", "specific_var", "residual_alpha")
+    f1_p = replace(f1, **{name: getattr(f1, name)[:, perm] for name in by_stock})
+    p1.reset()  # solve from scratch, not from the first solve's warm start
+    w_exact = p1.rebalance(step, f1_p, *permuted_args)
+    assert float(np.max(np.abs(w_exact - w1[perm]))) < 1e-14
+
+    # End to end, 1 / (gamma * d) ~ 100 amplifies the forecasts' own summation-order rounding
+    w2 = p2.rebalance(step, f2, *permuted_args)
+    assert float(np.max(np.abs(w2 - w1[perm]))) < 1e-9
 
 
 @pytest.mark.parametrize("T", [1, 2])
