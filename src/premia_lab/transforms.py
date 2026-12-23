@@ -156,6 +156,14 @@ def build_design_matrix(
     return np.hstack([B, zb[:, None]])
 
 
+def _fill_missing_returns(R: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return zero-filled returns and the equal-weighted market over observed names only."""
+    observed = np.isfinite(R)
+    filled = np.where(observed, R, 0.0)
+    market = filled.sum(axis=1) / np.maximum(observed.sum(axis=1), 1)
+    return filled, market
+
+
 def window_ols_beta_and_var(
     R_window: np.ndarray,
     *,
@@ -181,10 +189,7 @@ def window_ols_beta_and_var(
     if n_days < min_days:
         return np.ones(N, dtype=np.float64), np.zeros(N, dtype=np.float64)
 
-    if not np.isfinite(W).all():
-        W = np.where(np.isfinite(W), W, 0.0)
-
-    m = W.mean(axis=1)
+    W, m = _fill_missing_returns(W)
     mc = m - m.mean()
     s_mm = float(mc @ mc)
     if s_mm <= 1e-12 * n_days:
@@ -237,14 +242,13 @@ def compute_causal_betas(
     raw_betas : (T, N)
         Unshrunk two-pass OLS betas.
     market : (T,)
-        Equal-weighted market return per day.
+        Equal-weighted market return per day over names with an observed return.
     """
     R = np.ascontiguousarray(returns, dtype=np.float64)
     if R.ndim != 2 or R.shape[0] < 1 or R.shape[1] < 1:
         raise ValueError("returns must be 2D (T, N) with T, N >= 1")
-    R_clean = np.where(np.isfinite(R), R, 0.0)
-    T, N = R_clean.shape
-    market = R_clean.mean(axis=1)
+    T, N = R.shape
+    _, market = _fill_missing_returns(R)
 
     raw_betas = np.ones((T, N), dtype=np.float64)
     betas = np.ones((T, N), dtype=np.float64)
@@ -260,7 +264,7 @@ def compute_causal_betas(
 
     for t in range(min_days, T):
         lo = max(0, t - win)
-        b_raw, v_raw = window_ols_beta_and_var(R_clean[lo:t], min_days=min_days)
+        b_raw, v_raw = window_ols_beta_and_var(R[lo:t], min_days=min_days)
         raw_betas[t] = b_raw
 
         if not use_shrink:
@@ -269,8 +273,8 @@ def compute_causal_betas(
             betas[t] = vasicek_shrink_beta(b_raw, v_raw)
         elif method == "blume":
             while next_s + win <= t:
-                pre, _ = window_ols_beta_and_var(R_clean[next_s - win : next_s], min_days=min_days)
-                post, _ = window_ols_beta_and_var(R_clean[next_s : next_s + win], min_days=min_days)
+                pre, _ = window_ols_beta_and_var(R[next_s - win : next_s], min_days=min_days)
+                post, _ = window_ols_beta_and_var(R[next_s : next_s + win], min_days=min_days)
                 x = pre - pre.mean()
                 denom = float(x @ x)
                 if denom > 1e-12:

@@ -51,6 +51,7 @@ from benchmarks.features import (  # noqa: E402
     estimate_equity_costs,
     estimate_kf49_costs,
 )
+from benchmarks.run_benchmarks import _sample_monthly_equity  # noqa: E402
 from benchmarks.synthetic import (  # noqa: E402
     SYNTHETIC_SCENARIOS,
     generate_legacy_toy_panel,
@@ -108,23 +109,6 @@ def _compact_metrics(m: dict[str, Any]) -> dict[str, Any]:
             "mean_iters": round(float(a.get("mean_iters", 0.0)), 2),
         }
     return out
-
-
-def _sample_monthly_equity(
-    dates: np.ndarray,
-    net_returns: np.ndarray,
-    *,
-    month_step: int = 1,
-) -> tuple[list[str], list[float]]:
-    """Resample cumulative equity curve to month-end dates matching benchmark_summary.json."""
-    eq = np.cumprod(1.0 + np.asarray(net_returns, dtype=np.float64))
-    d_str = [str(d) for d in dates]
-    me = [0] + [i for i in range(len(d_str) - 1) if d_str[i][:7] != d_str[i + 1][:7]]
-    if month_step > 1:
-        me = me[::month_step]
-    if me[-1] != len(d_str) - 1:
-        me.append(len(d_str) - 1)
-    return [d_str[i] for i in me], [round(float(eq[i]), 4) for i in me]
 
 
 def _real_policy_worker(

@@ -99,6 +99,23 @@ def _align_factors(
     return facs, rf
 
 
+def _sample_monthly_equity(
+    dates: np.ndarray,
+    net_returns: np.ndarray,
+    *,
+    month_step: int = 1,
+) -> tuple[list[str], list[float]]:
+    """Resample cumulative equity curve to month-end dates for plot_results."""
+    eq = np.cumprod(1.0 + np.asarray(net_returns, dtype=np.float64))
+    d_str = [str(d) for d in dates]
+    me = [0] + [i for i in range(len(d_str) - 1) if d_str[i][:7] != d_str[i + 1][:7]]
+    if month_step > 1:
+        me = me[::month_step]
+    if me[-1] != len(d_str) - 1:
+        me.append(len(d_str) - 1)
+    return [d_str[i] for i in me], [round(float(eq[i]), 4) for i in me]
+
+
 def _run_real_policy_all_costs(
     panel_name: str,
     split: str,
@@ -377,6 +394,16 @@ def evaluate_real_panel(
                         rf=rf_arg,
                     )
                 panel_report["runs"][cm_key][pname] = split_metrics
+
+    # Monthly equity curves consumed by benchmarks.plot_results (every other month for 50y KF49)
+    month_step = 2 if panel.name == "kf49_industries" else 1
+    equity: dict[str, Any] = {"dates": [], "series": {}}
+    for pname in policies:
+        if pname in stored_1x_net:
+            equity["dates"], equity["series"][pname] = _sample_monthly_equity(
+                stored_1x_dates[pname], stored_1x_net[pname], month_step=month_step
+            )
+    panel_report["monthly_equity_1x"] = equity
 
     ref_candidates = [bootstrap_ref, "rank_ls"]
     seen_refs: list[str] = []
