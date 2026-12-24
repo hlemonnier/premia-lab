@@ -10,6 +10,12 @@ on:
 permissions:
   contents: read
 
+# A new commit cancels the pull request's older run. Runs on main get a unique group (run_id),
+# so they are neither cancelled nor dropped while queued.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
