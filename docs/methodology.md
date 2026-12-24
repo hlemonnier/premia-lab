@@ -210,10 +210,12 @@ At portfolio scale $A > 0$, realized daily execution cost splits into linear bid
 
 $$
 f_{\text{spread},t} = \mathbf{c}_t^\top |\Delta \mathbf{w}_t|, \qquad
-f_{\text{impact},t} = \sum_{i=1}^N Y\,\sigma_{t-1,i}\sqrt{\frac{A\,|\Delta w_{t,i}|}{\max(\text{ADV}_{t-1,i}, 1)}}\,|\Delta w_{t,i}|.
+f_{\text{impact},t} = \sum_{i=1}^N Y\,\sigma_{t,i}\sqrt{\frac{A\,|\Delta w_{t,i}|}{\max(\text{ADV}_{t,i}, 1)}}\,|\Delta w_{t,i}|.
 $$
 
-When `impact_aware=True`, the policy amortizes exact 3/2-power impact directly into the convex allocator with per-stock coefficient $\eta_i = Y\,\sigma_{t-1,i}\sqrt{A / \text{ADV}_{t-1,i}} / H_{\text{eff}}(t)$ and enforces daily volume participation limits $|\Delta w_{t,i}| \le \Delta_{\max,i} = 0.02 \cdot \text{ADV}_{t-1,i} / A$ by intersecting $[-w_{\max}, w_{\max}]$ with $[h_i - \Delta_{\max,i},\, h_i + \Delta_{\max,i}]$ into exact asymmetric box bounds $[\ell_i, u_i]$:
+$\sigma_{t,i}$ and $\text{ADV}_{t,i}$ are trailing 21-day estimates that include day $t$, so they are known only at the close where the trade happens.
+
+When `impact_aware=True`, the policy amortizes exact 3/2-power impact directly into the convex allocator with per-stock coefficient $\eta_i = Y\,\sigma_{t,i}\sqrt{A / \text{ADV}_{t,i}} / H_{\text{eff}}(t)$ and enforces daily volume participation limits $|\Delta w_{t,i}| \le \Delta_{\max,i} = 0.02 \cdot \text{ADV}_{t,i} / A$ by intersecting $[-w_{\max}, w_{\max}]$ with $[h_i - \Delta_{\max,i},\, h_i + \Delta_{\max,i}]$ into exact asymmetric box bounds $[\ell_i, u_i]$:
 
 $$
 \max_{w_i \in [\ell_i, u_i]} \; s_i w_i - \frac{1}{2}\tilde{d}_i w_i^2 - \kappa_i |w_i - h_i| - \eta_i |w_i - h_i|^{3/2} - \tau |w_i|.
@@ -287,7 +289,7 @@ Dollar and shrunk-beta neutrality are enforced via Schur complement in the Bellm
 ## 9. Honest Limitations & Rejected Modeling Choices
 
 1. **Survivorship Bias in US Equities**: Selecting $180$ liquid contemporary S&P 500 constituents continuously listed since `2009-01-01` introduces upward survivorship bias in passive long-only returns (and mild selection bias in cross-sectional spreads). Every claim is therefore evaluated jointly against the **50-year survivorship-free Ken French 49 Industry panel** (value-weighted CRSP portfolios including delistings).
-2. **Post-2015 Industry Return-Only Alpha Decay**: On Ken French 49 Industries (`2016–2025` Locked OOS), return-only signals decayed sharply (`legacy_n0` fell to `-0.383` SR, `baseline_ols` to `-0.735`). `premia_v2_full` causally detected the SNR drop via Empirical Bayes and GP attenuation, cutting exposure to `0.15x` gross and fees to `3.2 bps/yr` (`-1.11%` MaxDD, `+0.057` SR) and earning `+0.433 / +0.427` under 2x/3x fee stress.
+2. **Industry Return-Only Alpha Is Mostly Pre-1996**: On Ken French 49 Industries, `96%` of the log growth of `premia_v2_full` came in `1975–1995`, when one-way trading costs were above `0.50%` (Jones, 2002) against the `6.82 bps` median charged here. The Dev profit breaks even at `4.4x` the charged cost on a fixed trading path. In Locked OOS (`2016–2025`) return-only signals lost money (`legacy_n0` `-0.383` SR, `baseline_ols` `-0.735`), and `premia_v2_full` shows no measurable alpha (`+0.057` SR, DSR `0.059`). Empirical Bayes and GP attenuation limited its losses by cutting exposure to `0.15x` gross and fees to `3.2 bps/yr` (`-1.11%` MaxDD).
 3. **Why Quadratic Expansion & Residual Overlays Stayed Off by Default**:
    * *Quadratic terms (`include_quadratic=True`)* degraded 40-year survivorship-free KF49 Dev+Val Sharpe from `+1.155` to `+0.355` and hurt stationary linear synthetic performance (`+2.358 → +2.128`), so it was rejected prior to OOS unlock. On the subsequent US equities Locked OOS split, `premia_v2_quadratic` happened to reach `+0.795`—we report this transparently without retroactively changing the frozen default.
    * *Pooled idiosyncratic residual reversal (`use_residual_alpha=True`)* added essentially zero net benefit after transaction costs on both real panels (`+1.030` vs `+1.028` on 50y KF49; `+0.500` vs `+0.523` on US Equities OOS) and remained disabled.
