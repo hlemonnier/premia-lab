@@ -16,7 +16,13 @@ from .config import PremiaConfig, make_preset
 from .premia import run_premia_model
 from .residuals import run_residual_model
 from .risk import run_risk_model
-from .transforms import build_basis, compute_causal_betas, standardize_vector
+from .transforms import (
+    build_basis,
+    build_daily_designs,
+    compute_causal_betas,
+    median,
+    standardize_vector,
+)
 
 
 @dataclass
@@ -84,49 +90,30 @@ def _precompute_designs(
     characteristics: np.ndarray,
     betas: np.ndarray,
     cfg: PremiaConfig,
-) -> tuple[list[np.ndarray | None], list[np.ndarray | None]]:
-    """Build causal design matrices once per published day to avoid redundant work.
+) -> tuple[np.ndarray, np.ndarray]:
+    """Build risk and alpha designs once per published day to avoid redundant work.
 
-    Index ``t`` (for ``1 <= t < T``) corresponds to published panel ``X[t - 1]``
-    and causal ``betas[t]`` (estimated strictly from ``returns[:t]``).
+    See :func:`premia_lab.transforms.build_daily_designs` for the ``(T, N, M)`` layout. Both
+    outputs are the same array when both include the beta column or both omit it.
     """
-    T = characteristics.shape[0]
-    risk_designs: list[np.ndarray | None] = [None] * T
-    alpha_designs: list[np.ndarray | None] = [None] * T
-    need_zbeta = cfg.include_beta_in_risk or cfg.include_beta_in_alpha
-
-    for t in range(1, T):
-        B_base = build_basis(
-            characteristics[t - 1],
-            method=cfg.standardization,
-            clip=cfg.feature_clip,
-            include_quadratic=cfg.include_quadratic,
-        )
-        if need_zbeta:
-            zb = standardize_vector(
-                betas[t], method=cfg.standardization, clip=cfg.feature_clip
-            )[:, None]
-            B_with_beta = np.hstack([B_base, zb])
-        else:
-            B_with_beta = B_base
-
-        risk_designs[t] = B_with_beta if cfg.include_beta_in_risk else B_base
-        alpha_designs[t] = B_with_beta if cfg.include_beta_in_alpha else B_base
-
-    return risk_designs, alpha_designs
+    with_beta = cfg.include_beta_in_risk or cfg.include_beta_in_alpha
+    widest = build_daily_designs(characteristics, betas, cfg, include_beta=with_beta)
+    if cfg.include_beta_in_risk == cfg.include_beta_in_alpha:
+        return widest, widest
+    base = widest[:, :, :-1].copy()
+    return (widest, base) if cfg.include_beta_in_risk else (base, widest)
 
 
 def _ex_ante_neutral_vol(
     mu: np.ndarray,
     d: np.ndarray,
-    B: np.ndarray,
-    L: np.ndarray,
+    M: np.ndarray,
     beta: np.ndarray,
     cfg: PremiaConfig,
 ) -> float:
     """Compute unconstrained neutral ex-ante daily volatility at base ``risk_aversion``.
 
-    Uses fast Woodbury inversion of ``Sigma = diag(d) + (B L)(B L)'`` projected
+    Uses fast Woodbury inversion of ``Sigma = diag(d) + M M'`` (``M = B L``) projected
     onto the equality-neutral subspace ``C' w = 0``. Completely stateless (no
     shadow virtual portfolio).
     """
@@ -135,22 +122,14 @@ def _ex_ante_neutral_vol(
         return 0.0
 
     inv_d = 1.0 / np.maximum(d, cfg.variance_floor)
-    M = B @ L
+    Mi = M * inv_d[:, None]
+    cap = np.eye(M.shape[1], dtype=np.float64) + M.T @ Mi
 
     def solve_sigma(rhs: np.ndarray) -> np.ndarray:
         # rhs can be (n,) or (n, k)
-        if rhs.ndim == 1:
-            vi = rhs * inv_d
-            if M.shape[1] == 0:
-                return vi
-            Mi = M * inv_d[:, None]
-            cap = np.eye(M.shape[1], dtype=np.float64) + M.T @ Mi
-            return vi - Mi @ np.linalg.solve(cap, M.T @ vi)
-        vi = rhs * inv_d[:, None]
+        vi = rhs * (inv_d if rhs.ndim == 1 else inv_d[:, None])
         if M.shape[1] == 0:
             return vi
-        Mi = M * inv_d[:, None]
-        cap = np.eye(M.shape[1], dtype=np.float64) + M.T @ Mi
         return vi - Mi @ np.linalg.solve(cap, M.T @ vi)
 
     w0 = solve_sigma(mu)
@@ -186,6 +165,28 @@ def _ex_ante_neutral_vol(
     return math.sqrt(quad) / cfg.risk_aversion
 
 
+def _attains_all_targets(
+    coef: np.ndarray, abs_coef: np.ndarray, lo: np.ndarray, hi: np.ndarray, target: np.ndarray
+) -> bool:
+    """Return whether every ``coef[j]' w`` can reach ``target[j]`` (to 1e-12) in ``lo <= w <= hi``.
+
+    The range of ``c' w`` over the box is ``c' mid -/+ |c|' half``. When all targets lie inside
+    it by far more than rounding error, which is the usual case, two matrix products settle the
+    question; otherwise the end points are summed term by term.
+    """
+    mid, half = 0.5 * (lo + hi), 0.5 * (hi - lo)
+    center = coef @ mid
+    radius = abs_coef @ half
+    margin = 1e-9 * (abs_coef @ np.abs(mid) + radius + np.abs(target))
+    if np.all(np.abs(target - center) <= radius - margin):
+        return True
+    at_lo, at_hi = coef * lo, coef * hi
+    return bool(
+        np.all(np.minimum(at_lo, at_hi).sum(axis=1) <= target + 1e-12)
+        and np.all(np.maximum(at_lo, at_hi).sum(axis=1) >= target - 1e-12)
+    )
+
+
 def _ensure_feasible_trade_cap(
     held: np.ndarray,
     cap: np.ndarray,
@@ -204,11 +205,15 @@ def _ensure_feasible_trade_cap(
     snap = np.clip(held, -cap, cap)
     distinct = np.linalg.norm(beta - beta.mean()) > 1e-6 * np.linalg.norm(beta)
     if cfg.dollar_neutral and cfg.beta_neutral and distinct:
-        a, b = np.r_[1.0, -beta], np.r_[0.0, np.ones(beta.size)]
+        a, b = np.concatenate([[1.0], -beta]), np.concatenate([[0.0], np.ones(beta.size)])
+        coef = np.empty((beta.size + 1, beta.size), dtype=np.float64)
+        coef[0] = 1.0
+        np.subtract(beta, beta[:, None], out=coef[1:])
     else:
         a, b = np.array([cfg.dollar_neutral, 0.0]), np.array([0.0, cfg.beta_neutral])
-    coef = a[:, None] + b[:, None] * beta[None, :]
+        coef = a[:, None] + b[:, None] * beta[None, :]
     target = a * cfg.net_target + b * cfg.beta_target
+    abs_coef = np.abs(coef)
     for mult in (1.0, 2.0, 4.0, 8.0, 32.0, 128.0):
         cand = tc * mult
         lo_raw = np.maximum(-cap, held - cand)
@@ -216,11 +221,7 @@ def _ensure_feasible_trade_cap(
         lo = np.where(lo_raw <= hi_raw, lo_raw, snap)
         hi = np.where(lo_raw <= hi_raw, hi_raw, snap)
 
-        at_lo, at_hi = coef * lo, coef * hi
-        ok = bool(
-            np.all(np.minimum(at_lo, at_hi).sum(axis=1) <= target + 1e-12)
-            and np.all(np.maximum(at_lo, at_hi).sum(axis=1) >= target - 1e-12)
-        )
+        ok = _attains_all_targets(coef, abs_coef, lo, hi, target)
         if ok:
             min_g = float(np.sum(np.where(lo > 0.0, lo, np.where(hi < 0.0, -hi, 0.0))))
             if min_g > cfg.gross_cap + 1e-12:
@@ -273,7 +274,7 @@ class PremiaPolicy:
         risk_designs, alpha_designs = _precompute_designs(X, betas, cfg)
 
         risk_series = run_risk_model(
-            R, X, betas, market, cfg, risk_designs=risk_designs  # type: ignore[arg-type]
+            R, X, betas, market, cfg, risk_designs=risk_designs
         )
         premia_series = run_premia_model(
             R,
@@ -282,8 +283,8 @@ class PremiaPolicy:
             market,
             risk_series,
             cfg,
-            alpha_designs=alpha_designs,  # type: ignore[arg-type]
-            risk_designs=risk_designs,  # type: ignore[arg-type]
+            alpha_designs=alpha_designs,
+            risk_designs=risk_designs,
         )
         residual_series = run_residual_model(
             X,
@@ -291,7 +292,7 @@ class PremiaPolicy:
             risk_series,
             premia_series.expected_returns,
             cfg,
-            alpha_designs=alpha_designs,  # type: ignore[arg-type]
+            alpha_designs=alpha_designs,
         )
 
         expected_returns = premia_series.expected_returns + residual_series.residual_alpha
@@ -408,13 +409,15 @@ class PremiaPolicy:
             B_alloc = B_risk
             L_alloc = L
 
+        M_risk = B_alloc @ L_alloc
+
         # Garleanu-Pedersen (2013) round-trip cost-aware decay attenuation &
         # persistence-matched effective cost amortization horizon.
-        med_cost = float(np.median(cost_vec))
+        med_cost = median(cost_vec)
         cost_horizon_eff = cfg.cost_horizon
         phi_eff = float("nan")
         if cfg.decay_aware_blending and med_cost > 0.0 and cfg.gp_cost_aversion > 0.0:
-            med_sigma = max(float(np.median(np.sqrt(d))), 1e-4)
+            med_sigma = max(median(np.sqrt(d)), 1e-4)
             cost_ratio = (cfg.cost_round_trip_mult * med_cost) / med_sigma
             phi = forecast_bundle.feature_persistence[step_idx]
             gp_scale = 1.0 / (1.0 + cfg.gp_cost_aversion * cost_ratio * (1.0 - phi) / 0.01)
@@ -456,7 +459,7 @@ class PremiaPolicy:
         gamma_eff = cfg.risk_aversion
         if cfg.target_vol is not None:
             sigma_target_daily = cfg.target_vol / math.sqrt(252.0)
-            sigma_ex_ante = _ex_ante_neutral_vol(mu, d, B_alloc, L_alloc, beta, cfg)
+            sigma_ex_ante = _ex_ante_neutral_vol(mu, d, M_risk, beta, cfg)
             if sigma_ex_ante > 1e-12:
                 ratio = sigma_ex_ante / sigma_target_daily
                 if cfg.vol_target_mode == "cap":
@@ -475,9 +478,8 @@ class PremiaPolicy:
             if sigma is not None:
                 sig_vec = np.maximum(np.asarray(sigma, dtype=np.float64), 1e-4)
             else:
-                M_tmp = B_alloc @ L_alloc
                 sig_vec = np.sqrt(
-                    np.maximum(d + np.sum(M_tmp * M_tmp, axis=1), cfg.variance_floor)
+                    np.maximum(d + np.sum(M_risk * M_risk, axis=1), cfg.variance_floor)
                 )
             Y_eff = cfg.impact_coeff if impact_coeff is None else float(impact_coeff)
             if Y_eff > 0.0:
@@ -513,7 +515,6 @@ class PremiaPolicy:
             tol=cfg.allocator_tol,
             info=info,
         )
-        M_risk = B_alloc @ L_alloc
         mw = M_risk.T @ w
         ex_ante_var = max(float((d * w) @ w + mw @ mw), 0.0)
         info["gamma_eff"] = gamma_eff

@@ -301,8 +301,8 @@ class GarleanuPedersenPolicy(PremiaPolicy):
             B_alloc = B_risk
             L_alloc = L
 
-        Sigma = np.diag(d) + M_tot @ M_tot.T
-        Sigma = 0.5 * (Sigma + Sigma.T)
+        Sigma = M_tot @ M_tot.T  # exactly symmetric
+        Sigma[np.diag_indices(n)] += d
 
         prem = forecast_bundle.premia[step_idx]
         phi = forecast_bundle.feature_persistence[step_idx]
@@ -313,7 +313,7 @@ class GarleanuPedersenPolicy(PremiaPolicy):
         gamma_eff = cfg.risk_aversion
         if cfg.target_vol is not None:
             sigma_target_daily = cfg.target_vol / math.sqrt(252.0)
-            sigma_ex_ante = _ex_ante_neutral_vol(mu_raw, d, B_alloc, L_alloc, beta, cfg)
+            sigma_ex_ante = _ex_ante_neutral_vol(mu_raw, d, B_alloc @ L_alloc, beta, cfg)
             if sigma_ex_ante > 1e-12:
                 ratio = sigma_ex_ante / sigma_target_daily
                 if cfg.vol_target_mode == "cap":

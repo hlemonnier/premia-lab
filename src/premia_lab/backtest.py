@@ -59,8 +59,20 @@ class BacktestResult:
     impact_coeff: float = 0.5
 
 
+def _positional_and_all_params(fn: Callable[..., Any]) -> tuple[list[str], frozenset[str]]:
+    """Return the ordered positional and the complete parameter names of ``fn``."""
+    params = inspect.signature(fn).parameters
+    positional = [
+        p.name
+        for p in params.values()
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    return positional, frozenset(params)
+
+
 def _call_rebalance(
     policy: Any,
+    rebalance_params: tuple[list[str], frozenset[str]] | None,
     observed_day: int,
     forecast_bundle: Any,
     returns_history: np.ndarray,
@@ -82,10 +94,13 @@ def _call_rebalance(
     * ``target_day = observed_day + 1`` is the next return index ``s`` earned by the
       returned weights ``w_t`` (matching ``forecast_bundle.expected_returns[s]`` and
       ``PremiaPolicy.rebalance(step_idx=s, ...)``).
+
+    ``rebalance_params`` is :func:`_positional_and_all_params` of ``policy.rebalance``, looked up
+    once per replay (``None`` for policies with ``rebalance_step``).
     """
     target_day = observed_day + 1
 
-    if hasattr(policy, "rebalance_step") and callable(policy.rebalance_step):
+    if rebalance_params is None:
         out = policy.rebalance_step(
             target_day,
             forecast_bundle,
@@ -97,12 +112,7 @@ def _call_rebalance(
         return np.asarray(out, dtype=np.float64)
 
     rebal_fn: Callable[..., Any] = policy.rebalance
-    sig = inspect.signature(rebal_fn)
-    params = [
-        p.name
-        for p in sig.parameters.values()
-        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-    ]
+    params, all_params = rebalance_params
 
     # v2/v3 PremiaPolicy & GarleanuPedersenPolicy convention:
     # rebalance(step_idx, forecast_bundle, history_returns, history_characteristics,
@@ -111,16 +121,16 @@ def _call_rebalance(
     # where step_idx == target_day == len(history_returns).
     if params and params[0] in ("step_idx", "day", "t", "target_day", "day_idx"):
         extra_kwargs: dict[str, Any] = {}
-        if "quad_impact" in sig.parameters:
+        if "quad_impact" in all_params:
             extra_kwargs["quad_impact"] = quad_impact
         if aum > 0.0:
-            if "adv" in sig.parameters and adv is not None:
+            if "adv" in all_params and adv is not None:
                 extra_kwargs["adv"] = adv
-            if "sigma" in sig.parameters and sigma is not None:
+            if "sigma" in all_params and sigma is not None:
                 extra_kwargs["sigma"] = sigma
-            if "aum" in sig.parameters:
+            if "aum" in all_params:
                 extra_kwargs["aum"] = aum
-            if "impact_coeff" in sig.parameters:
+            if "impact_coeff" in all_params:
                 extra_kwargs["impact_coeff"] = impact_coeff
         out = rebal_fn(
             target_day,
@@ -368,6 +378,9 @@ def run_backtest(
     alloc_statuses: dict[str, int] = {}
     trade_parts_list: list[np.ndarray] = []
 
+    steps_directly = hasattr(policy, "rebalance_step") and callable(policy.rebalance_step)
+    rebalance_params = None if steps_directly else _positional_and_all_params(policy.rebalance)
+
     for step_i, observed_day in enumerate(range(start_day, T - 1)):
         day_ret = r_slice[observed_day]
         earned = float(positions @ day_ret)
@@ -395,6 +408,7 @@ def run_backtest(
         tic = time.perf_counter()
         target = _call_rebalance(
             policy=policy,
+            rebalance_params=rebalance_params,
             observed_day=observed_day,
             forecast_bundle=forecast_bundle,
             returns_history=r_slice[: observed_day + 1],

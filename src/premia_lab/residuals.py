@@ -41,7 +41,7 @@ def run_residual_model(
     baseline_alpha: np.ndarray,
     cfg: PremiaConfig,
     *,
-    alpha_designs: list[np.ndarray] | None = None,
+    alpha_designs: np.ndarray | None = None,
 ) -> ResidualSeries:
     """Compute strictly causal pooled cross-sectional residual alpha.
 
