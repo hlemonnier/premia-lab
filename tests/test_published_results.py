@@ -17,7 +17,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 README = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
 METHODOLOGY = (REPO_ROOT / "docs" / "methodology.md").read_text(encoding="utf-8")
 SUMMARY = json.loads((REPO_ROOT / "results" / "benchmark_summary.json").read_text())
-V3 = json.loads((REPO_ROOT / "results" / "v3_study_summary.json").read_text())["experiments"]
+V3_SUMMARY = json.loads((REPO_ROOT / "results" / "v3_study_summary.json").read_text())
+V3 = V3_SUMMARY["experiments"]
 
 NUMBER = re.compile(r"[+-]?\d+(?:\.\d+)?")
 
@@ -53,7 +54,9 @@ US_TABLE = _table("### 2. Liquid US", "### 3. Multi-Regime")
 
 @pytest.mark.parametrize("panel, table", [("kf49", KF49_TABLE), ("us_equities", US_TABLE)])
 def test_readme_real_panel_tables_match_results(panel: str, table: dict[str, list[str]]) -> None:
-    assert len(table) >= 12
+    evidence = set(SUMMARY["results"][panel]["runs"]["1x"])
+    evidence |= set(V3["readme_overlay"][panel]["runs"]["1x"])
+    assert set(table) == evidence  # a policy may not be left out of the published table
     wrong: list[str] = []
     for policy, cells in table.items():
         run = _runs(panel, policy, "1x")
@@ -101,7 +104,7 @@ def test_readme_real_panel_tables_match_results(panel: str, table: dict[str, lis
 def test_headline_claims_match_results() -> None:
     kf49 = SUMMARY["results"]["kf49"]["runs"]["1x"]
     alpha = re.search(r"FF5\+Mom \$\\alpha = ([+-][\d.]+)", README)
-    drawdown = re.search(r"`-0\.431` SR / `([+-][\d.]+)%` MaxDD", README)
+    drawdown = re.search(r"`legacy_n0`'s `[+-][\d.]+` SR / `([+-][\d.]+)%` MaxDD", README)
     assert alpha and drawdown
     assert _agrees(alpha.group(1), kf49["premia_v2_full"]["all"]["ff_alpha_ann_pct"])
     assert _agrees(drawdown.group(1), kf49["legacy_n0"]["oos"]["max_drawdown_pct"])
@@ -126,17 +129,74 @@ def test_solver_reliability_claims_match_results() -> None:
         assert re.search(rf"`{fallbacks}` fallback", text)
 
 
+def test_readme_names_the_data_behind_both_results_files() -> None:
+    """Sources revise history, so the evidence must say which download it came from."""
+    for panel in ("kf49", "us_equities"):
+        data = SUMMARY["results"][panel]["data"]
+        assert re.fullmatch(r"[0-9a-f]{64}", data["content_sha256"])
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", data["retrieved_utc"])
+        assert V3_SUMMARY["data"][panel] == data
+        assert data["retrieved_utc"] in README
+        assert data["content_sha256"][:12] in README
+
+
+def test_v3_specifications_count_as_deflated_sharpe_trials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every specification evaluated for v0.3 raises the trial count of the v0.3 rows.
+
+    Failure modes: v0.3 rows deflated by the v0.2 count, a new v0.3 specification left out of
+    the count, one policy reported with two counts, and evidence or README out of step.
+    """
+    if importlib.util.find_spec("requests") is None:  # only needed for downloads
+        monkeypatch.setitem(sys.modules, "requests", types.ModuleType("requests"))
+    import benchmarks.run_v3_study as study
+    from benchmarks.summary import V02_TRIALS, V03_SPECIFICATIONS, V03_TRIALS
+
+    assert V03_TRIALS == V02_TRIALS + len(V03_SPECIFICATIONS)
+    evaluated = {p for exp in ("hybrid_risk", "gp_riccati") for p in V3[exp]["policies"]}
+    evaluated |= set(V3["capacity"]["policies"]) | set(V3["readme_overlay"]["policies"])
+    aliases = {"premia_v3_hybrid_risk": "hybrid_pca_k5", "hybrid_pca_k0": "premia_v2_full"}
+    v02 = set(SUMMARY["results"]["kf49"]["runs"]["1x"])
+    assert {aliases.get(p, p) for p in evaluated} - v02 == set(V03_SPECIFICATIONS)
+
+    used: dict[str, int] = {}
+    summarize = study.summarize_backtest
+
+    def spy(result, *, n_trials, factors):
+        used[result.policy_name] = n_trials
+        return summarize(result, n_trials=n_trials, factors=factors)
+
+    monkeypatch.setattr(study, "summarize_backtest", spy)
+    monkeypatch.setattr(
+        study, "load_kf49_panel", lambda: _stub_panel("kf49_industries", ohlcv=False)
+    )
+    for policy in ("premia_v2_full", "hybrid_pca_k0", "premia_v3_hybrid_risk", "gp_riccati"):
+        study._real_policy_worker("kf49", policy, (1.0,), ("all",))
+    assert used == {
+        "premia_v2_full": V02_TRIALS,
+        "hybrid_pca_k0": V02_TRIALS,
+        "premia_v3_hybrid_risk": V03_TRIALS,
+        "gp_riccati": V03_TRIALS,
+    }
+    assert SUMMARY["evaluation_protocol"]["n_trials_dsr"] == V02_TRIALS
+    assert V3_SUMMARY["evaluation_protocol"]["n_trials_dsr"] == V03_TRIALS
+    for text in (README, METHODOLOGY):
+        assert re.search(rf"N_{{\\text{{trials}}}} = {V02_TRIALS}\b", text)
+        assert re.search(rf"N_{{\\text{{trials}}}} = {V03_TRIALS}\b", text)
+
+
 def _stub_panel(name: str, *, ohlcv: bool):
     from benchmarks.data_loader import MarketPanel
 
     rng = np.random.default_rng(7)
-    days = [dt.date(2020, 1, 1) + dt.timedelta(days=i) for i in range(305)]
+    days = [dt.date(2020, 1, 1) + dt.timedelta(days=i) for i in range(330)]
     dates = np.array([d.isoformat() for d in days], dtype="U10")
     T, N = len(days), 6
     market = rng.normal(3e-4, 0.010, T)
     returns = np.outer(market, 1.0 + 0.2 * rng.standard_normal(N)) + rng.normal(0, 0.01, (T, N))
-    bounds = {"dev": (260, 274), "val": (275, 289), "oos": (290, 304)}
-    bounds |= {"dev_val": (260, 289), "all": (260, 304)}
+    bounds = {"dev": (260, 274), "val": (275, 289), "oos": (290, 329)}
+    bounds |= {"dev_val": (260, 289), "all": (260, 329)}
     extra = {}
     if ohlcv:
         close = 100.0 * np.cumprod(1.0 + returns, axis=0)
@@ -160,44 +220,118 @@ def _stub_panel(name: str, *, ohlcv: bool):
     )
 
 
-def test_documented_benchmark_command_reproduces_the_published_report(
+def _missing_keys(expected: object, actual: object, path: str = "") -> list[str]:
+    """Paths present in ``expected`` but not in ``actual`` (dictionary keys only)."""
+    if not isinstance(expected, dict):
+        return []
+    if not isinstance(actual, dict):
+        return [f"{path}: not a mapping"]
+    out = [f"{path}/{k}" for k in expected if k not in actual]
+    for k in expected.keys() & actual.keys():
+        out += _missing_keys(expected[k], actual[k], f"{path}/{k}")
+    return out
+
+
+def test_documented_benchmark_command_writes_the_published_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Run the README command on stub panels: same policies, DSR trials and plot inputs."""
+    """Run the README command on stub panels and compare its output with the committed file.
+
+    Failure modes: a published field the command does not write, a field it writes that was
+    never published, NaN tokens that are not valid JSON, and raw detail that gets lost.
+    """
     if importlib.util.find_spec("requests") is None:  # only needed for downloads
         monkeypatch.setitem(sys.modules, "requests", types.ModuleType("requests"))
     import benchmarks.run_benchmarks as runner
+    from benchmarks.synthetic import SYNTHETIC_SCENARIOS
 
+    synthetic, toy = runner.evaluate_synthetic_suite, runner.evaluate_legacy_toy_multiseed
     monkeypatch.setattr(
         runner, "load_kf49_panel", lambda: _stub_panel("kf49_industries", ohlcv=False)
     )
     monkeypatch.setattr(
         runner, "load_us_equities_panel", lambda: _stub_panel("us_equities", ohlcv=True)
     )
-    monkeypatch.setattr(runner, "evaluate_synthetic_suite", lambda *a, **k: {"scenarios": {}})
+    # Two policies cover both row shapes (with and without an allocator)
+    shapes = ("rank_ls", "premia_v2_full")
+    small = {"days": 420, "stocks": 12}
+
+    def small_synthetic(policies, **kwargs):
+        few = {p: policies[p] for p in shapes}
+        suite = synthetic(few, **(kwargs | small | {"scenarios": ("pure_null",)}))
+        row = suite["scenarios"]["pure_null"]
+        row["policies"] = {p: row["policies"].get(p, row["policies"][shapes[1]]) for p in policies}
+        for p in ("equal_weight", "ridge_diag"):
+            row["policies"][p] = row["policies"]["rank_ls"]
+        return suite | {"scenarios": dict.fromkeys(SYNTHETIC_SCENARIOS, row)}
+
+    def small_toy(policies, **kwargs):
+        summary = toy({"rank_ls": policies["rank_ls"]}, **(kwargs | small))
+        return summary | {"policies": dict.fromkeys(policies, summary["policies"]["rank_ls"])}
+
+    bootstrap = runner.paired_sharpe_bootstrap
     monkeypatch.setattr(
         runner,
-        "evaluate_legacy_toy_multiseed",
-        lambda *a, **k: {"n_seeds": 0, "days": 0, "stocks": 0, "policies": {}},
+        "paired_sharpe_bootstrap",
+        lambda a, b, **kwargs: bootstrap(a, b, **(kwargs | {"n_bootstrap": 20})),
     )
+    monkeypatch.setattr(runner, "evaluate_synthetic_suite", small_synthetic)
+    monkeypatch.setattr(runner, "evaluate_legacy_toy_multiseed", small_toy)
 
     command = re.search(r"^python -m benchmarks\.run_benchmarks (.+)$", README, re.MULTILINE)
     assert command
     argv = shlex.split(command.group(1))
-    output = tmp_path / "summary.json"
+    output, raw = tmp_path / "summary.json", tmp_path / "raw.json"
     argv[argv.index("--output") + 1] = str(output)
-    # Keep it fast: no scikit-learn baseline, and only the 1x cost runs checked below
-    assert runner.main([*argv, "--no-legacy", "--cost-multipliers", "1.0"]) == 0
-    report = json.loads(output.read_text())
+    # Keep it fast: no scikit-learn baseline and one seed per generator
+    fast = ["--no-legacy", "--synthetic-seeds", "1", "--legacy-seeds", "1"]
+    assert runner.main([*argv, *fast, "--raw-output", str(raw)]) == 0
 
-    published = SUMMARY["results"]
-    assert set(published["kf49"]["runs"]["1x"]) - {"legacy_n0"} <= set(report["policies"])
-    assert report["n_trials_dsr"] == SUMMARY["evaluation_protocol"]["n_trials_dsr"]
+    def reject(token: str) -> None:
+        raise AssertionError(f"{token} is not valid JSON")
+
+    report = json.loads(output.read_text(), parse_constant=reject)
+    missing = [k for k in _missing_keys(SUMMARY, report) if "legacy_n0" not in k]
+    assert not missing, "\n".join(missing)
+    extra = _missing_keys(report, SUMMARY)
+    assert not extra, "\n".join(extra)
+    assert report["evaluation_protocol"] == SUMMARY["evaluation_protocol"] | {
+        k: report["evaluation_protocol"][k] for k in ("kf49_splits", "us_equities_splits")
+    }
     for panel in ("kf49", "us_equities"):
         equity = report["results"][panel]["monthly_equity_1x"]
-        plotted = set(published[panel]["monthly_equity_1x"]["series"]) - {"legacy_n0"}
-        assert plotted <= set(equity["series"])
         assert all(len(s) == len(equity["dates"]) for s in equity["series"].values())
+
+    full = json.loads(raw.read_text())["results"]["kf49"]["runs"]["1x"]["baseline_ols"]["all"]
+    short = report["results"]["kf49"]["runs"]["1x"]["baseline_ols"]["all"]
+    assert short["net_sharpe"] == round(full["net_sharpe"], 4)
+    assert "risk_calibration" in full and "risk_calibration" not in short
+
+
+def test_panel_content_hash_tracks_values_not_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Same values give the same hash; any revised value, date or missing cell changes it."""
+    if importlib.util.find_spec("requests") is None:  # only needed for downloads
+        monkeypatch.setitem(sys.modules, "requests", types.ModuleType("requests"))
+    from benchmarks.data_loader import panel_content_sha256
+
+    reference = panel_content_sha256(_stub_panel("us_equities", ohlcv=True))
+    assert panel_content_sha256(_stub_panel("us_equities", ohlcv=True)) == reference
+
+    def revised(change) -> str:
+        panel = _stub_panel("us_equities", ohlcv=True)
+        change(panel)
+        return panel_content_sha256(panel)
+
+    hashes = {
+        reference,
+        revised(lambda p: p.returns.__setitem__((3, 1), p.returns[3, 1] + 1e-12)),
+        revised(lambda p: p.returns.__setitem__((3, 1), np.nan)),
+        revised(lambda p: p.factors["SMB"].__setitem__(5, 0.0)),
+        revised(lambda p: p.volume.__setitem__((0, 0), 1.0)),
+        revised(lambda p: p.dates.__setitem__(0, "2019-12-31")),
+        revised(lambda p: p.tickers.reverse()),
+    }
+    assert len(hashes) == 7
 
 
 def test_documented_install_covers_the_documented_v3_study() -> None:

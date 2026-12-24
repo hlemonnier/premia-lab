@@ -188,7 +188,7 @@ $$
 |D(\boldsymbol{\lambda}, \boldsymbol{\nu}, \tau) - P(\mathbf{w})| \le \max\!\left(10^{-8} \max\!\left(|P(\mathbf{w})|,\; |D|,\; s_{\text{ref}},\; 10^{-4}\right),\; 10^{-10}\right),
 $$
 
-preventing spurious diagonal fallbacks when expected returns cross zero. Across all $407{,}088$ v0.2 solves at 1x cost in the benchmark suite there was `1` fallback (KF49 `premia_v2_quadratic`), at `1.5–3.0 ms/day` on the real panels.
+preventing spurious diagonal fallbacks when expected returns cross zero. Across all $407{,}088$ v0.2 solves at 1x cost in the benchmark suite there were `0` fallbacks, at `1.0–2.5 ms/day` on the real panels.
 
 If Newton stalls because $\gamma_{\text{eff}}\, d_i\, w_{\max}$ is tiny next to $\mu_i$ (the dual is then almost piecewise linear), the solver follows the optimum from an inflated $\mathbf{d}$ down to the true one before resorting to the matched-diagonal fallback.
 
@@ -261,15 +261,15 @@ $$
 
 Dollar and shrunk-beta neutrality are enforced via Schur complement in the Bellman Hessian metric $\mathbf{G} = \mathbf{\Lambda} + \mathbf{X}$, falling cleanly into certified `allocate_portfolio` whenever box, ADV participation, or gross caps bind.
 
-**Empirical Synthesis (L1 Deadband vs. Smooth Impact):** Under zero-AUM proportional spreads, L1 no-trade deadbands (`premia_v2_full`) dominate quadratic GP on 2x/3x spread stress and `pure_null` because pure quadratic costs never form an exact zero-trade zone. Under institutional AUM (`$100M–$1B`), smooth impact control dominates: `gp_riccati` leads Locked OOS at `$1B` (`+0.463` SR, `$4.24M/yr`), while `premia_v3_impact_aware` combines *both* L1 no-trade deadbands and exact 3/2-power Almgren–Chriss impact (`+0.499` full SR, `$9.81M/yr` at `$1B`, `A_50% > $1B`).
+**Empirical Synthesis (L1 Deadband vs. Smooth Impact):** Under zero-AUM proportional spreads, L1 no-trade deadbands (`premia_v2_full`) dominate quadratic GP on 2x/3x spread stress and `pure_null` because pure quadratic costs never form an exact zero-trade zone. Under institutional AUM (`$100M–$1B`), smooth impact control dominates: `gp_riccati` leads Locked OOS at `$1B` (`+0.460` SR, `$4.22M/yr`), while `premia_v3_impact_aware` combines *both* L1 no-trade deadbands and exact 3/2-power Almgren–Chriss impact (`+0.498` full SR, `$9.80M/yr` at `$1B`, `A_50% > $1B`).
 
 ---
 
 ## 8. Evaluation Protocol & Statistical Inference (`metrics.py`)
 
-* **Strict Split Hygiene**: `benchmarks/run_benchmarks.py` defaults to `--split dev_val`, physically excluding Locked OOS rows from policy inputs. Unlocking OOS (`--split all --allow-oos`) was performed **exactly once** after freezing `premia_v2_full`.
+* **Strict Split Hygiene**: `benchmarks/run_benchmarks.py` defaults to `--split dev_val`, physically excluding Locked OOS rows from policy inputs. `premia_v2_full` was frozen before OOS was first unlocked (`--split all --allow-oos`). Later reruns, including the v0.3 study and the 2026-12-24 regeneration, reuse those frozen hyperparameters.
 * **Lo (2002) Autocorrelation-Adjusted Sharpe SE**: computes the Bartlett/Newey-West long-run variance of the daily Sharpe influence function $z_t = \frac{r_t - \mu}{\sigma} - \frac{\widehat{\text{SR}}_d}{2}\!\left(\frac{(r_t - \mu)^2}{\sigma^2} - 1\right)$ with automatic lag $\lfloor 4(n/100)^{2/9}\rfloor$.
-* **Deflated Sharpe Ratio (Bailey & López de Prado, 2014)**: adjusts observed Sharpe for non-normality (skewness $\gamma_3$, excess kurtosis $\gamma_4$) and multiple testing across the exact cumulative count $N_{\text{trials}} = 14$ ($10$ Phase 2B ablation/baseline evaluations + $4$ Phase 2C Garleanu-Pedersen calibration candidates).
+* **Deflated Sharpe Ratio (Bailey & López de Prado, 2014)**: adjusts observed Sharpe for non-normality (skewness $\gamma_3$, excess kurtosis $\gamma_4$) and multiple testing across the cumulative trial count: $N_{\text{trials}} = 14$ for v0.2 policies ($10$ Phase 2B ablation/baseline evaluations + $4$ Phase 2C Garleanu-Pedersen calibration candidates) and $N_{\text{trials}} = 19$ for v0.3 specifications (those $14$ plus `hybrid_pca_k3`, `hybrid_pca_k5`, `premia_v3_impact_aware`, `premia_v3_full` and `gp_riccati`).
 * **Fama-French 5-Factor + Momentum Regression**: daily OLS excess-return regression against `Mkt-RF`, `SMB`, `HML`, `RMW`, `CMA`, and `MOM` (from the Kenneth R. French Data Library) reporting annualized alpha and Newey-West HAC $t$-statistics.
 * **Paired Circular Block-Bootstrap**: $B = 2{,}000$ draws, block length $21$ trading days, deterministic seed, yielding two-sided $p$-values and $95\%$ confidence intervals for Sharpe differences.
 
@@ -278,8 +278,8 @@ Dollar and shrunk-beta neutrality are enforced via Schur complement in the Bellm
 ## 9. Honest Limitations & Rejected Modeling Choices
 
 1. **Survivorship Bias in US Equities**: Selecting $180$ liquid contemporary S&P 500 constituents continuously listed since `2009-01-01` introduces upward survivorship bias in passive long-only returns (and mild selection bias in cross-sectional spreads). Every claim is therefore evaluated jointly against the **50-year survivorship-free Ken French 49 Industry panel** (value-weighted CRSP portfolios including delistings).
-2. **Post-2015 Industry Return-Only Alpha Decay**: On Ken French 49 Industries (`2016–2025` Locked OOS), return-only signals decayed sharply (`legacy_n0` fell to `-0.431` SR, `baseline_ols` to `-0.734`). `premia_v2_full` causally detected the SNR drop via Empirical Bayes and GP attenuation, cutting exposure to `0.14x` gross and fees to `2.8 bps/yr` (`-1.19%` MaxDD, `-0.082` SR) while turning positive (`+0.437 / +0.440`) under 2x/3x fee stress.
+2. **Post-2015 Industry Return-Only Alpha Decay**: On Ken French 49 Industries (`2016–2025` Locked OOS), return-only signals decayed sharply (`legacy_n0` fell to `-0.383` SR, `baseline_ols` to `-0.735`). `premia_v2_full` causally detected the SNR drop via Empirical Bayes and GP attenuation, cutting exposure to `0.15x` gross and fees to `3.2 bps/yr` (`-1.11%` MaxDD, `+0.057` SR) and earning `+0.433 / +0.427` under 2x/3x fee stress.
 3. **Why Quadratic Expansion & Residual Overlays Stayed Off by Default**:
-   * *Quadratic terms (`include_quadratic=True`)* degraded 40-year survivorship-free KF49 Dev+Val Sharpe from `+1.125` to `+0.400` and hurt stationary linear synthetic performance (`+2.358 → +2.128`), so it was rejected prior to OOS unlock. On the subsequent US equities Locked OOS split, `premia_v2_quadratic` happened to reach `+0.795`—we report this transparently without retroactively changing the frozen default.
-   * *Pooled idiosyncratic residual reversal (`use_residual_alpha=True`)* added essentially zero net benefit after transaction costs on both real panels (`+0.998` vs `+0.993` on 50y KF49; `+0.501` vs `+0.524` on US Equities OOS) and remained disabled.
+   * *Quadratic terms (`include_quadratic=True`)* degraded 40-year survivorship-free KF49 Dev+Val Sharpe from `+1.155` to `+0.355` and hurt stationary linear synthetic performance (`+2.358 → +2.128`), so it was rejected prior to OOS unlock. On the subsequent US equities Locked OOS split, `premia_v2_quadratic` happened to reach `+0.795`—we report this transparently without retroactively changing the frozen default.
+   * *Pooled idiosyncratic residual reversal (`use_residual_alpha=True`)* added essentially zero net benefit after transaction costs on both real panels (`+1.030` vs `+1.028` on 50y KF49; `+0.500` vs `+0.523` on US Equities OOS) and remained disabled.
 4. **Execution Model Idealizations**: Close-to-close proportional (and optional quadratic) trading costs omit intraday market impact, short-borrow fees, locate constraints, and corporate-action execution frictions. This is quantitative research software, not a live trading system.

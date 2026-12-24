@@ -334,6 +334,35 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _today_utc() -> str:
+    return dt.datetime.now(dt.timezone.utc).date().isoformat()
+
+
+def panel_content_sha256(panel: MarketPanel) -> str:
+    """Hash the panel's values, independent of how the cache file was compressed."""
+    h = hashlib.sha256()
+    h.update("\n".join([*map(str, panel.dates), *panel.tickers]).encode())
+    arrays = {"returns": panel.returns, "rf": panel.rf}
+    arrays |= {f"fac_{k}": v for k, v in panel.factors.items()}
+    for name in ("high", "low", "close", "adj_close", "volume"):
+        if getattr(panel, name) is not None:
+            arrays[name] = getattr(panel, name)
+    for name in sorted(arrays):
+        values = np.ascontiguousarray(arrays[name], dtype="<f8")
+        h.update(f"{name}{values.shape}".encode())
+        h.update(values.tobytes())
+    return h.hexdigest()
+
+
+def panel_data_record(panel: MarketPanel) -> dict[str, Any]:
+    """Which download a result came from: sources revise history without notice."""
+    return {
+        "source": panel.metadata.get("source"),
+        "retrieved_utc": panel.metadata.get("retrieved_utc"),
+        "content_sha256": panel_content_sha256(panel),
+    }
+
+
 def _download_bytes(url: str, timeout: int = 30, retries: int = 3) -> bytes:
     headers = {"User-Agent": "Mozilla/5.0 (compatible; premia-lab-benchmark/1.0)"}
     last_err: Optional[Exception] = None
@@ -532,6 +561,7 @@ def load_kf49_panel(
         "tickers": kept_tickers,
         "dropped_industries": dropped,
         "missing_values_after_filter": int(np.isnan(rets).sum()),
+        "retrieved_utc": _today_utc(),
         "sha256": _sha256_file(cache_path),
     }
     meta_path.write_text(json.dumps(meta, indent=2))
@@ -829,6 +859,7 @@ def load_us_equities_panel(
         "dropped_tickers": dropped_reasons,
         "isolated_cells_ffilled": int(filled_cells),
         "missing_values_after_filter": int(np.isnan(rets_final).sum()),
+        "retrieved_utc": _today_utc(),
         "sha256": _sha256_file(cache_path),
     }
     meta_path.write_text(json.dumps(meta, indent=2))
