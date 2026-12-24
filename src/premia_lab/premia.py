@@ -95,9 +95,11 @@ def _solve_horizon(
                 wald[i] = np.sum((theta[i] * theta[i]) / v_diag[i])
     wald = np.maximum(wald, 0.0)
 
-    # Global multivariate James-Stein factor (crushes pure-null noise trading)
+    # Global multivariate James-Stein factor (crushes pure-null noise trading). Characteristics
+    # without any data so far cannot add to the Wald statistic, so they do not count in P.
     if cfg.eb_strength > 0.0:
-        c_global = np.maximum(0.0, 1.0 - (cfg.eb_strength * P) / np.maximum(wald, 1e-12))
+        n_live = np.count_nonzero(diag_g > 0.0, axis=1)
+        c_global = np.maximum(0.0, 1.0 - (cfg.eb_strength * n_live) / np.maximum(wald, 1e-12))
     else:
         c_global = np.ones(n_days, dtype=np.float64)
 
@@ -186,9 +188,10 @@ def run_premia_model(
     """Run the strictly causal Fama-MacBeth premia estimator.
 
     Row ``t`` of the returned :class:`PremiaSeries` uses strictly observations
-    ``< t`` (zero look-ahead).
+    ``< t`` (zero look-ahead). Each day's regression uses the stocks with an observed return.
     """
-    R = np.where(np.isfinite(returns), np.asarray(returns, dtype=np.float64), 0.0)
+    observed = np.isfinite(returns)
+    R = np.where(observed, np.asarray(returns, dtype=np.float64), 0.0)
     X = np.asarray(characteristics, dtype=np.float64)
     T, N = R.shape
     K = X.shape[2]
@@ -233,16 +236,28 @@ def run_premia_model(
     while u < T - 1:
         stop = min(5 if u < 5 else u + DAY_CHUNK, T - 1)
         D_u = alpha_designs[u:stop]
-        if is_ols:
-            G_u, h_u = _normal_equations(D_u, y[u:stop], None, None)
-        else:
+        d_u: np.ndarray | None = None
+        M_fac: np.ndarray | None = None
+        if not is_ols:
             # Risk model at index u uses strictly rows < u (strict causality!)
             d_u = np.maximum(risk_series.specific_var[u:stop], cfg.variance_floor)
-            M_fac = None
             if is_gls and u >= 5:
                 roots = risk_series.factor_cov_roots[u:stop] * inv_fac_scale
                 M_fac = risk_designs[u:stop] @ roots
-            G_u, h_u = _normal_equations(D_u, y[u:stop], d_u, M_fac)
+        G_u, h_u = _normal_equations(D_u, y[u:stop], d_u, M_fac)
+        for i in np.flatnonzero(~observed[u:stop].all(axis=1)):
+            seen = np.flatnonzero(observed[u + i])
+            if seen.size == 0:
+                G_u[i], h_u[i] = 0.0, 0.0
+                continue
+            rows = np.ix_([i], seen)
+            G_day, h_day = _normal_equations(
+                D_u[rows],
+                y[u:stop][rows],
+                None if d_u is None else d_u[rows],
+                None if M_fac is None else M_fac[rows],
+            )
+            G_u[i], h_u[i] = G_day[0], h_day[0]
 
         ones = np.ones(stop - u, dtype=np.float64)
         updates = (G_u, h_u, h_u[:, :, None] * h_u[:, None, :], ones, ones)

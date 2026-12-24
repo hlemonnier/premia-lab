@@ -242,12 +242,12 @@ def median(x: np.ndarray) -> float:
     return float((ordered[half - 1] + ordered[half]) / 2.0)
 
 
-def _fill_missing_returns(R: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Return zero-filled returns and the equal-weighted market over observed names only."""
+def _fill_missing_returns(R: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return zero-filled returns, the equal-weighted market over observed names, and the mask."""
     observed = np.isfinite(R)
     filled = np.where(observed, R, 0.0)
     market = filled.sum(axis=1) / np.maximum(observed.sum(axis=1), 1)
-    return filled, market
+    return filled, market, observed
 
 
 def window_ols_beta_and_var(
@@ -258,15 +258,17 @@ def window_ols_beta_and_var(
     """Two-pass centered OLS betas and sampling variances on a trailing window.
 
     Uses centered window deviations (eliminating prefix-sum catastrophic
-    cancellation). Missing returns (NaN) are safely handled via zero-fill after
-    market mean computation over finite entries.
+    cancellation). A stock with missing returns (NaN) is regressed on the days it was
+    observed, against the market average of the names observed that day.
 
     Returns
     -------
     beta : (N,)
         OLS market betas (ones when fewer than ``min_days`` rows or zero market var).
+        A stock observed on fewer than ``min_days`` rows also gets one.
     var_beta : (N,)
-        Sampling variance ``sigma_eps_i^2 / sum((m - m_bar)^2)`` of each OLS beta.
+        Sampling variance ``sigma_eps_i^2 / sum((m - m_bar)^2)`` of each OLS beta
+        (infinite for a stock with too few observed days, whose beta is unknown).
     """
     W = np.asarray(R_window, dtype=np.float64)
     if W.ndim != 2 or W.shape[1] < 1:
@@ -275,7 +277,7 @@ def window_ols_beta_and_var(
 
 
 def _window_ols(
-    filled: np.ndarray, market: np.ndarray, *, min_days: int
+    filled: np.ndarray, market: np.ndarray, observed: np.ndarray, *, min_days: int
 ) -> tuple[np.ndarray, np.ndarray]:
     """:func:`window_ols_beta_and_var` on the output of :func:`_fill_missing_returns`."""
     n_days, N = filled.shape
@@ -294,7 +296,31 @@ def _window_ols(
     resid *= resid
     dof = max(n_days - 2, 1)
     var_beta = np.add.reduce(resid, axis=0) / dof / s_mm
+
+    if not observed.all():
+        gaps = np.flatnonzero(~observed.all(axis=0))
+        beta[gaps], var_beta[gaps] = _observed_days_ols(
+            filled[:, gaps], market, observed[:, gaps], min_days=min_days
+        )
     return beta, var_beta
+
+
+def _observed_days_ols(
+    filled: np.ndarray, market: np.ndarray, observed: np.ndarray, *, min_days: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """OLS betas and sampling variances of stocks that each miss some days of the window."""
+    w = observed.astype(np.float64)
+    n_obs = w.sum(axis=0)
+    safe_n = np.maximum(n_obs, 1.0)
+    mc = w * (market[:, None] - (market @ w) / safe_n)
+    rc = w * (filled - filled.sum(axis=0) / safe_n)
+    s_mm = np.sum(mc * mc, axis=0)
+    known = (n_obs >= min_days) & (s_mm > 1e-12 * n_obs)
+    safe_mm = np.where(known, s_mm, 1.0)
+    beta = np.sum(mc * rc, axis=0) / safe_mm
+    resid = rc - mc * beta
+    var_beta = np.sum(resid * resid, axis=0) / np.maximum(n_obs - 2.0, 1.0) / safe_mm
+    return np.where(known, beta, 1.0), np.where(known, var_beta, np.inf)
 
 
 def vasicek_shrink_beta(beta: np.ndarray, var_beta: np.ndarray) -> np.ndarray:
@@ -303,12 +329,23 @@ def vasicek_shrink_beta(beta: np.ndarray, var_beta: np.ndarray) -> np.ndarray:
     Shrinks each stock's OLS beta toward the cross-sectional mean ``bar_beta``
     in proportion to its estimation variance ``var_beta_i`` relative to the
     moment-matched cross-sectional prior variance ``tau^2 = max(Var(beta) - mean(var_beta), 0)``.
-    Arrays of shape ``(days, N)`` are shrunk day by day.
+    Arrays of shape ``(days, N)`` are shrunk day by day. A stock with infinite sampling variance
+    has no estimate of its own: it gets the mean of the others and does not affect them.
     """
     b = np.asarray(beta, dtype=np.float64)
     v = np.maximum(np.asarray(var_beta, dtype=np.float64), 0.0)
     if b.shape[-1] <= 1:
         return b.copy()
+    known = np.isfinite(v)
+    if not known.all():
+        out = b.copy()
+        for day in np.ndindex(b.shape[:-1]):
+            k = known[day]
+            if k.any():
+                row = np.full(k.size, float(np.mean(b[day][k])))
+                row[k] = vasicek_shrink_beta(b[day][k], v[day][k])
+                out[day] = row
+        return out
     mean_b = np.mean(b, axis=-1, keepdims=True)
     cs_var = np.var(b, axis=-1, keepdims=True)
     mean_v = np.mean(v, axis=-1, keepdims=True)
@@ -341,7 +378,7 @@ def compute_causal_betas(
     if R.ndim != 2 or R.shape[0] < 1 or R.shape[1] < 1:
         raise ValueError("returns must be 2D (T, N) with T, N >= 1")
     T, N = R.shape
-    filled, market = _fill_missing_returns(R)
+    filled, market, observed = _fill_missing_returns(R)
 
     raw_betas = np.ones((T, N), dtype=np.float64)
     raw_vars = np.zeros((T, N), dtype=np.float64)
@@ -353,7 +390,9 @@ def compute_causal_betas(
 
     for t in range(min_days, T):
         lo = max(0, t - win)
-        raw_betas[t], raw_vars[t] = _window_ols(filled[lo:t], market[lo:t], min_days=min_days)
+        raw_betas[t], raw_vars[t] = _window_ols(
+            filled[lo:t], market[lo:t], observed[lo:t], min_days=min_days
+        )
 
     if not use_shrink or T <= min_days:
         return raw_betas.copy(), raw_betas, market
@@ -371,7 +410,7 @@ def compute_causal_betas(
 
     def segment_betas(lo: int) -> np.ndarray:
         rows = slice(lo, lo + win)
-        return _window_ols(filled[rows], market[rows], min_days=min_days)[0]
+        return _window_ols(filled[rows], market[rows], observed[rows], min_days=min_days)[0]
 
     for t in range(min_days, T):
         while next_s + win <= t:

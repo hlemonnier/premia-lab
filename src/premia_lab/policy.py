@@ -7,6 +7,7 @@ market sleeve, and risk-payload smuggling with a clean, flat pipeline:
 from __future__ import annotations
 
 import math
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -45,6 +46,7 @@ class ForecastResult:
     residual_persistence: float      # EWMA persistence of residual signal
     diagnostics: dict = field(default_factory=dict)
     pca_factors: np.ndarray | None = None  # (T, N, k_pca): causal latent residual factor roots
+    market_var: np.ndarray | None = None  # (T,): causal variance of the equal-weighted market
 
     def risk_loadings_at(
         self,
@@ -83,7 +85,26 @@ class ForecastResult:
         if self.pca_factors is not None and self.pca_factors.shape[2] > 0:
             pw = self.pca_factors[step_idx].T @ w
             var += float(pw @ pw)
+        if self.market_var is not None:
+            var += float(self.betas[step_idx] @ w) ** 2 * float(self.market_var[step_idx])
         return max(var, 0.0)
+
+    def unit_risk_factors(self, step_idx: int, cfg: PremiaConfig) -> np.ndarray:
+        """Return ``(N, k)`` loadings on the unit-variance factors beyond the characteristics.
+
+        These are the latent PCA factors, when enabled, and the market. The characteristic model
+        is fitted on market-hedged returns, so a book that may carry beta needs the market's
+        variance on top. A beta-neutral book has none and its loadings are left unchanged.
+        """
+        columns = []
+        if self.pca_factors is not None:
+            columns.append(self.pca_factors[step_idx])
+        may_carry_beta = not (cfg.beta_neutral and cfg.beta_target == 0.0)
+        if may_carry_beta and self.market_var is not None:
+            columns.append(self.betas[step_idx][:, None] * math.sqrt(self.market_var[step_idx]))
+        if not columns:
+            return np.zeros((self.betas.shape[1], 0), dtype=np.float64)
+        return np.hstack(columns)
 
 
 def _precompute_designs(
@@ -187,14 +208,18 @@ def _attains_all_targets(
     )
 
 
-def _ensure_feasible_trade_cap(
+def _feasible_trade_caps(
     held: np.ndarray,
     cap: np.ndarray,
     raw_tc: np.ndarray,
     beta: np.ndarray,
     cfg: PremiaConfig,
-) -> np.ndarray | None:
-    """Return ``raw_tc`` unchanged if feasible, else minimally relax for constraint feasibility.
+) -> Iterator[tuple[float, np.ndarray | None]]:
+    """Yield ``(multiple, trade_cap)`` from the tightest multiple of ``raw_tc`` that looks feasible.
+
+    The last item is ``(inf, None)``: no trade cap at all. Neutrality and the smallest gross the
+    box allows are checked separately here, so a yielded cap can still be infeasible when both
+    bind; :func:`allocate_within_trade_caps` then moves on to the next one.
 
     Dollar and beta neutrality are checked jointly: the box attains both targets iff
     ``a * net + b * beta_target`` lies in the range of ``sum_i (a + b * beta_i) w_i`` for every
@@ -227,8 +252,57 @@ def _ensure_feasible_trade_cap(
             if min_g > cfg.gross_cap + 1e-12:
                 ok = False
         if ok:
-            return cand
-    return None
+            yield mult, cand
+    yield math.inf, None
+
+
+def allocate_within_trade_caps(
+    solve: Callable[[np.ndarray | None], np.ndarray],
+    held: np.ndarray,
+    beta: np.ndarray,
+    cfg: PremiaConfig,
+    *,
+    adv_cap: np.ndarray | None,
+    tradable: np.ndarray,
+) -> tuple[np.ndarray, float]:
+    """Run ``solve(trade_cap)`` under the tightest ADV caps that admit a feasible portfolio.
+
+    Names that are not ``tradable`` keep their held weight whatever the ADV caps. Returns the
+    weights and the multiple of ``adv_cap`` that was needed (1 unless the caps had to give way
+    to neutrality and the gross cap, ``inf`` if they had to be dropped).
+    """
+    cap = np.full(held.size, cfg.weight_cap, dtype=np.float64)
+
+    def pinned(trade_cap: np.ndarray | None) -> np.ndarray | None:
+        if tradable.all():
+            return trade_cap
+        unlimited = cap + np.abs(held)
+        return np.where(tradable, unlimited if trade_cap is None else trade_cap, 0.0)
+
+    if adv_cap is None:
+        return solve(pinned(None)), 1.0
+    raw_tc = np.where(tradable, adv_cap, 0.0)
+    for multiple, trade_cap in _feasible_trade_caps(held, cap, raw_tc, beta, cfg):
+        try:
+            return solve(pinned(trade_cap)), multiple
+        except RuntimeError:
+            if trade_cap is None:
+                raise
+    raise AssertionError("unreachable: the last candidate has no trade cap")
+
+
+def _adv_trade_cap(adv: np.ndarray, aum: float, cfg: PremiaConfig) -> np.ndarray:
+    """Largest weight change per name that stays within ``cfg.max_adv_participation``."""
+    return np.maximum((cfg.max_adv_participation * adv) / float(aum), 0.0)
+
+
+def _vol_target_risk_aversion(ex_ante_vol: float, cfg: PremiaConfig) -> float:
+    """Return the risk aversion that meets the volatility target (``cap`` or ``scale`` mode)."""
+    if cfg.target_vol is None or ex_ante_vol <= 1e-12:
+        return cfg.risk_aversion
+    ratio = ex_ante_vol / (cfg.target_vol / math.sqrt(252.0))
+    # "scale" may also lever up a quiet book, by at most 2x; neither mode limits the tightening
+    return cfg.risk_aversion * max(1.0 if cfg.vol_target_mode == "cap" else 0.5, ratio)
 
 
 class PremiaPolicy:
@@ -318,6 +392,7 @@ class PremiaPolicy:
             residual_persistence=residual_series.persistence,
             diagnostics=diagnostics,
             pca_factors=risk_series.pca_factors,
+            market_var=risk_series.market_var,
         )
 
     def forecast_next(
@@ -354,6 +429,12 @@ class PremiaPolicy:
         - ``history_returns`` and ``history_characteristics`` must contain
           strictly rows ``< step_idx`` (``len(history_returns) == step_idx``).
         - Optimizes directly against the **actual** ``held_positions`` passed in.
+
+        A name whose latest return is missing (NaN: unlisted, halted or delisted) is not traded.
+        With ``cfg.impact_aware`` and ``aum > 0``, trades are limited to
+        ``cfg.max_adv_participation`` of ``adv``. If that leaves no portfolio that is neutral and
+        within the gross cap, the limits are widened and ``last_allocator_info`` reports by how
+        much in ``adv_cap_multiple``.
         """
         R_hist = np.asarray(history_returns, dtype=np.float64)
         X_hist = np.asarray(history_characteristics, dtype=np.float64)
@@ -397,14 +478,14 @@ class PremiaPolicy:
         B_risk = B_beta if cfg.include_beta_in_risk else B_base
         D_alpha = B_beta if cfg.include_beta_in_alpha else B_base
 
-        # Augment risk loadings with causal latent residual PCA factors when enabled
-        if forecast_bundle.pca_factors is not None and forecast_bundle.pca_factors.shape[2] > 0:
-            M_pca = forecast_bundle.pca_factors[step_idx]
-            k_pca = M_pca.shape[1]
-            B_alloc = np.hstack([B_risk, M_pca])
-            L_alloc = np.zeros((L.shape[0] + k_pca, L.shape[1] + k_pca), dtype=np.float64)
+        # Augment risk loadings with latent PCA factors and market risk where they apply
+        M_unit = forecast_bundle.unit_risk_factors(step_idx, cfg)
+        k_unit = M_unit.shape[1]
+        if k_unit > 0:
+            B_alloc = np.hstack([B_risk, M_unit])
+            L_alloc = np.zeros((L.shape[0] + k_unit, L.shape[1] + k_unit), dtype=np.float64)
             L_alloc[: L.shape[0], : L.shape[1]] = L
-            L_alloc[L.shape[0] :, L.shape[1] :] = np.eye(k_pca, dtype=np.float64)
+            L_alloc[L.shape[0] :, L.shape[1] :] = np.eye(k_unit, dtype=np.float64)
         else:
             B_alloc = B_risk
             L_alloc = L
@@ -458,22 +539,19 @@ class PremiaPolicy:
         # Causal ex-ante portfolio volatility targeting (stateless; no shadow virtual book)
         gamma_eff = cfg.risk_aversion
         if cfg.target_vol is not None:
-            sigma_target_daily = cfg.target_vol / math.sqrt(252.0)
-            sigma_ex_ante = _ex_ante_neutral_vol(mu, d, M_risk, beta, cfg)
-            if sigma_ex_ante > 1e-12:
-                ratio = sigma_ex_ante / sigma_target_daily
-                if cfg.vol_target_mode == "cap":
-                    gamma_eff = cfg.risk_aversion * max(1.0, ratio)
-                else:
-                    gamma_eff = cfg.risk_aversion * float(np.clip(ratio, 0.5, 4.0))
+            gamma_eff = _vol_target_risk_aversion(
+                _ex_ante_neutral_vol(mu, d, M_risk, beta, cfg), cfg
+            )
 
         kappa = cost_vec / cost_horizon_eff
         c2_eff = np.broadcast_to(np.asarray(quad_impact, dtype=np.float64), (n,)) + cfg.quad_impact
 
         # Exact closed-form 3/2-power Almgren-Chriss impact & hard ADV participation cap
         sqrt_impact_eff: np.ndarray | float = 0.0
-        trade_cap_eff: np.ndarray | None = None
-        if cfg.impact_aware and aum > 0.0 and adv is not None:
+        adv_cap: np.ndarray | None = None
+        if cfg.impact_aware and aum > 0.0:
+            if adv is None:
+                raise ValueError("impact-aware rebalancing with aum > 0 requires adv")
             adv_vec = np.maximum(np.asarray(adv, dtype=np.float64), 1.0)
             if sigma is not None:
                 sig_vec = np.maximum(np.asarray(sigma, dtype=np.float64), 1e-4)
@@ -486,34 +564,37 @@ class PremiaPolicy:
                 sqrt_impact_eff = (
                     Y_eff * sig_vec * np.sqrt(float(aum) / adv_vec)
                 ) / cost_horizon_eff
-            raw_tc = np.maximum((cfg.max_adv_participation * adv_vec) / float(aum), 0.0)
-            trade_cap_eff = _ensure_feasible_trade_cap(
-                held, np.full(n, cfg.weight_cap, dtype=np.float64), raw_tc, beta, cfg
-            )
+            adv_cap = _adv_trade_cap(adv_vec, aum, cfg)
 
         info: dict = {}
-        w = allocate_portfolio(
-            mu,
-            held,
-            d,
-            B_alloc,
-            L_alloc,
-            beta,
-            kappa,
-            gamma_eff,
-            cfg.weight_cap,
-            gross_cap=cfg.gross_cap,
-            quad_impact=c2_eff,
-            sqrt_impact=sqrt_impact_eff,
-            trade_cap=trade_cap_eff,
-            dollar_neutral=cfg.dollar_neutral,
-            net_target=cfg.net_target,
-            beta_neutral=cfg.beta_neutral,
-            beta_target=cfg.beta_target,
-            warm=self._warm,
-            max_iter=cfg.allocator_max_iter,
-            tol=cfg.allocator_tol,
-            info=info,
+
+        def solve(trade_cap: np.ndarray | None) -> np.ndarray:
+            return allocate_portfolio(
+                mu,
+                held,
+                d,
+                B_alloc,
+                L_alloc,
+                beta,
+                kappa,
+                gamma_eff,
+                cfg.weight_cap,
+                gross_cap=cfg.gross_cap,
+                quad_impact=c2_eff,
+                sqrt_impact=sqrt_impact_eff,
+                trade_cap=trade_cap,
+                dollar_neutral=cfg.dollar_neutral,
+                net_target=cfg.net_target,
+                beta_neutral=cfg.beta_neutral,
+                beta_target=cfg.beta_target,
+                warm=self._warm,
+                max_iter=cfg.allocator_max_iter,
+                tol=cfg.allocator_tol,
+                info=info,
+            )
+
+        w, info["adv_cap_multiple"] = allocate_within_trade_caps(
+            solve, held, beta, cfg, adv_cap=adv_cap, tradable=np.isfinite(R_hist[-1])
         )
         mw = M_risk.T @ w
         ex_ante_var = max(float((d * w) @ w + mw @ mw), 0.0)

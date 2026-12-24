@@ -35,6 +35,7 @@ class RiskSeries:
     vol_scale_common: np.ndarray  # (T,): conditional specific variance multiplier
     vol_scale_factor: np.ndarray  # (T, M): conditional factor variance multipliers
     shrinkage_intensity: np.ndarray  # (T,): OAS/LW shrinkage delta_t
+    market_var: np.ndarray        # (T,): EWMA variance of the equal-weighted market
     pca_factors: np.ndarray | None = None  # (T, N, k_pca): causal latent residual factor roots
 
 
@@ -346,6 +347,19 @@ def _conditional_vol_scales(
     return scale_c, scale_f
 
 
+def _market_variance(market: np.ndarray, half_life: float) -> np.ndarray:
+    """Causal demeaned EWMA variance of the market return: row ``t`` uses ``market[:t]``."""
+    T = market.size
+    out = np.zeros(T, dtype=np.float64)
+    a = 2.0 ** (-1.0 / half_life)
+    ones = np.ones(T - 1, dtype=np.float64)
+    w, w2 = ewma_sums(ones, a, 0.0), ewma_sums(ones, a * a, 0.0)
+    m1, m2 = ewma_sums(market[:-1], a, 0.0), ewma_sums(market[:-1] ** 2, a, 0.0)
+    # Bessel denominator is zero for the single observation behind row 1
+    out[2:] = np.maximum(m2 - m1 * m1 / w, 0.0)[1:] / (w - w2 / w)[1:]
+    return out
+
+
 def run_risk_model(
     returns: np.ndarray,
     characteristics: np.ndarray,
@@ -359,8 +373,12 @@ def run_risk_model(
 
     Row ``t`` of the returned :class:`RiskSeries` uses strictly observations
     ``< t`` (zero look-ahead). Safe for any ``T >= 1`` and arbitrary ``K >= 1``.
+
+    A missing (NaN) return leaves its stock out of that day's regression and variance update. A
+    stock with fewer than ``cfg.beta_min_days`` observations gets the median specific variance.
     """
-    R = np.where(np.isfinite(returns), np.asarray(returns, dtype=np.float64), 0.0)
+    observed = np.isfinite(returns)
+    R = np.where(observed, np.asarray(returns, dtype=np.float64), 0.0)
     X = np.asarray(characteristics, dtype=np.float64)
     T, N = R.shape
     K = X.shape[2]
@@ -387,6 +405,7 @@ def run_risk_model(
             vol_scale_common=vol_scale_common,
             vol_scale_factor=vol_scale_factor,
             shrinkage_intensity=shrinkage_intensity,
+            market_var=np.zeros(T, dtype=np.float64),
             pca_factors=pca_factors,
         )
 
@@ -406,7 +425,9 @@ def run_risk_model(
     aS = 2.0 ** (-1.0 / cfg.specific_half_life)
     eye_M = np.eye(M, dtype=np.float64)
     sh = cfg.specific_shrinkage
-    excess = R - betas * market[:, None]
+    excess = np.where(observed, R - betas * market[:, None], 0.0)
+    complete = observed.all(axis=1)
+    n_obs = np.zeros(N, dtype=np.int64)
 
     # 1. Day-by-day recursion: WLS factor returns f_s weighted by the specific variances d_{s-1}
     A = np.zeros((S, M, M), dtype=np.float64)
@@ -415,8 +436,14 @@ def run_risk_model(
     d_slow = np.full((S, N), cfg.variance_floor, dtype=np.float64)
     inv_d = np.ones(N, dtype=np.float64)
     U2 = np.zeros(N, dtype=np.float64)
-    wS = 0.0
+    wS = np.zeros(N, dtype=np.float64)
     for s in range(1, S):
+        if not complete[s]:
+            inv_d = np.where(observed[s], inv_d, 0.0)
+            if not observed[s].any():
+                d_slow[s] = d_slow[s - 1] if s > 1 else specific_var[1]
+                inv_d = 1.0 / d_slow[s]
+                continue
         # Causal WLS cross-sectional factor return with explicit weighted intercept
         B = risk_designs[s]
         e_s = excess[s]
@@ -429,17 +456,28 @@ def run_risk_model(
         ridge[s] = 1e-6 * max(float(A_s.trace()) / max(M, 1), 1e-12)
         f_s = np.linalg.solve(A_s + ridge[s] * eye_M, rhs)
         u_s = e_c - B_c @ f_s
+        if not complete[s]:
+            u_s[~observed[s]] = 0.0
         factor_returns[s] = f_s
         residuals[s] = u_s
 
         U2 = aS * U2 + u_s * u_s
-        wS = aS * wS + 1.0
-        raw_d = U2 / wS
+        wS = aS * wS + observed[s]
+        raw_d = U2 / np.maximum(wS, 1e-300)
+        n_obs += observed[s]
+        short = n_obs < min(cfg.beta_min_days, n_obs.max())
+        if short.any():
+            raw_d[short] = median(raw_d[~short])
         d_slow[s] = d_s = np.maximum((1.0 - sh) * raw_d + sh * median(raw_d), cfg.variance_floor)
         inv_d = 1.0 / d_s
 
     u2 = residuals[:S] * residuals[:S]
     f2 = factor_returns[:S] * factor_returns[:S]
+    for s in np.flatnonzero(~complete[1:S]) + 1:
+        # Volatility ratios average over all stocks: give a missing one the observed average
+        d_ref, seen = d_slow[max(s - 1, 1)], observed[s]
+        ratio = float(np.mean(u2[s, seen] / d_ref[seen])) if seen.any() else 1.0
+        u2[s, ~seen] = ratio * d_ref[~seen]
     active = _diagonals(A) > (1e-10 * np.maximum(sum_w, 1e-12))[:, None]
 
     # 2. Slow EWMA factor covariance and fast HAR variance-ratio predictors, stacked over days
@@ -542,5 +580,6 @@ def run_risk_model(
         vol_scale_common=vol_scale_common,
         vol_scale_factor=vol_scale_factor,
         shrinkage_intensity=shrinkage_intensity,
+        market_var=_market_variance(market, cfg.factor_half_life),
         pca_factors=pca_factors,
     )

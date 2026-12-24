@@ -59,6 +59,8 @@ $$
 \beta_{t,i}^{\text{shrunk}} = \frac{\tau_t^2}{\tau_t^2 + v_{t,i}}\,\hat{\beta}_{t,i} + \frac{v_{t,i}}{\tau_t^2 + v_{t,i}}\,\bar{\beta}_t.
 $$
 
+Names with missing days in the window are fitted on the days they were observed (their own $\bar{m}$, $\bar{R}_i$ and residual degrees of freedom). A name with fewer than $20$ observed days has no estimate of its own ($v_{t,i} = \infty$) and takes the cross-sectional mean $\bar{\beta}_t$.
+
 A causal Blume (1975) slope tracker is also supported (`beta_shrinkage_method="blume"`).
 
 ---
@@ -77,6 +79,11 @@ $$
 $$
 
 where $\epsilon_s = 10^{-6}\max(\operatorname{tr}(\mathbf{A}_s)/M, 10^{-12})$. Idiosyncratic squared residuals $u_{s,i}^2$ accumulate in an EWMA (half-life $126$d), shrunk $20\%$ toward their cross-sectional median and floored at $10^{-6}$ to form $d_{\text{slow}}$.
+
+Only names with an observed return enter a day's regression, and each name's EWMA of $u_{s,i}^2$ runs over its own observed days. Names observed on fewer than $20$ days are given the cross-sectional median variance.
+
+### Market Variance for Directional Books
+$\mathbf{F}_t$ is estimated on market-hedged returns, so it holds none of the variance of $m_s$. When the book may carry market exposure (`beta_neutral=False` or `beta_target != 0`), the allocator, the volatility target and the reported ex-ante variance add the unit-variance factor $\sigma_{m,t}\,\boldsymbol{\beta}_t$, with $\sigma_{m,t}^2$ a causal demeaned EWMA variance of $m_s$ (half-life $126$d). A beta-neutral book has $\boldsymbol{\beta}_t^\top \mathbf{w} = 0$, so the default presets are unaffected.
 
 ### Sandwich Estimation-Error Debiasing & OAS Correlation Shrinkage
 Factor returns accumulate into a demeaned, Bessel-corrected EWMA covariance $\mathbf{F}_{\text{raw}}$ (half-life $126$d). Because cross-sectional OLS/WLS factor returns contain sampling noise $\operatorname{Cov}(\mathbf{f}_s - \mathbf{f}_s^{\text{true}} \mid \mathbf{B}_{s-1}) = \mathbf{A}_{\text{reg}}^{-1} \mathbf{A}_s \mathbf{A}_{\text{reg}}^{-1}$, we maintain an EWMA $\bar{\mathbf{E}}_s$ of this exact **regularized WLS sandwich covariance** restricted to active columns ($\operatorname{diag}(\mathbf{A}_s) > 10^{-10}\sum d_{s-1,i}^{-1}$). Inactive all-zero warmup columns contribute identically $0$, preventing singular-inversion blowups during staggered feature warmups.
@@ -137,7 +144,7 @@ c_k = \frac{t_k^2}{t_k^2 + \tau_{\text{prior}}}, \qquad
 \hat{\boldsymbol{\theta}}_{\text{EB}} = c_{\text{global}}\,(\mathbf{c} \odot \hat{\boldsymbol{\theta}}),
 $$
 
-with $s_{\text{EB}} = 1.0$, $\tau_{\text{prior}} = 1.0$. Under pure noise ($W \approx P$), $c_{\text{global}} \to 0$, collapsing gross leverage and fee burn instead of chasing sampling noise.
+with $s_{\text{EB}} = 1.0$, $\tau_{\text{prior}} = 1.0$ and $P$ the number of columns that have had any data so far (an all-zero warmup column cannot add to $W$). Under pure noise ($W \approx P$), $c_{\text{global}} \to 0$, collapsing gross leverage and fee burn instead of chasing sampling noise.
 
 ### Optional Pooled Residual Mean-Reversion (`residuals.py`)
 An $O(TN)$ pooled cross-sectional AR(1) overlay estimates a single Fama-MacBeth Empirical-Bayes-shrunk slope on $5$-day EWMA standardized residuals $z_{s,i} = \operatorname{clip}(u_{s,i}/\sqrt{d_{s,i}}, -5, 5)$ and projects predictions orthogonally to $[\mathbf{1}, \mathbf{D}_\alpha]$. Based on Dev+Val ablations, `use_residual_alpha` defaults to `False`.
@@ -157,7 +164,7 @@ For each feature $k$, we maintain a causal cross-sectional autocorrelation $\hat
    H_{\text{eff}}(t) = \operatorname{clip}\!\left(\frac{1}{c_{\text{rt}}(1 - \bar{\phi}_{\text{eff},t})},\; H_{\min},\; H_{\max}\right), \qquad \boldsymbol{\kappa}_t = \frac{\mathbf{c}_t}{H_{\text{eff}}(t)},
    $$
    with $H_{\min} = 2.0$, $H_{\max} = 20.0$.
-3. **Stateless Ex-Ante Volatility Cap**: computing the unconstrained neutral portfolio's ex-ante daily volatility $\sigma_{\text{ex-ante}}$ via Woodbury, effective risk aversion is $\gamma_{\text{eff}} = \gamma \cdot \max(1,\; \sigma_{\text{ex-ante}} / (\sigma_{\text{target}} / \sqrt{252}))$ (`vol_target_mode="cap"`, $\sigma_{\text{target}} = 10\%$ annualized). Risk aversion tightens during volatility spikes without relaxing below baseline in quiet regimes.
+3. **Stateless Ex-Ante Volatility Cap**: computing the unconstrained neutral portfolio's ex-ante daily volatility $\sigma_{\text{ex-ante}}$ via Woodbury, effective risk aversion is $\gamma_{\text{eff}} = \gamma \cdot \max(1,\; \sigma_{\text{ex-ante}} / (\sigma_{\text{target}} / \sqrt{252}))$ (`vol_target_mode="cap"`, $\sigma_{\text{target}} = 10\%$ annualized). Risk aversion tightens during volatility spikes without relaxing below baseline in quiet regimes. `vol_target_mode="scale"` also relaxes it in quiet regimes, down to $0.5\,\gamma$.
 
 ---
 
@@ -206,11 +213,13 @@ f_{\text{spread},t} = \mathbf{c}_t^\top |\Delta \mathbf{w}_t|, \qquad
 f_{\text{impact},t} = \sum_{i=1}^N Y\,\sigma_{t-1,i}\sqrt{\frac{A\,|\Delta w_{t,i}|}{\max(\text{ADV}_{t-1,i}, 1)}}\,|\Delta w_{t,i}|.
 $$
 
-When `impact_aware=True`, the policy amortizes exact 3/2-power impact directly into the convex allocator with per-stock coefficient $\eta_i = Y\,\sigma_{t-1,i}\sqrt{A / \text{ADV}_{t-1,i}} / H_{\text{eff}}(t)$ and enforces hard daily volume participation limits $|\Delta w_{t,i}| \le \Delta_{\max,i} = 0.02 \cdot \text{ADV}_{t-1,i} / A$ by intersecting $[-w_{\max}, w_{\max}]$ with $[h_i - \Delta_{\max,i},\, h_i + \Delta_{\max,i}]$ into exact asymmetric box bounds $[\ell_i, u_i]$:
+When `impact_aware=True`, the policy amortizes exact 3/2-power impact directly into the convex allocator with per-stock coefficient $\eta_i = Y\,\sigma_{t-1,i}\sqrt{A / \text{ADV}_{t-1,i}} / H_{\text{eff}}(t)$ and enforces daily volume participation limits $|\Delta w_{t,i}| \le \Delta_{\max,i} = 0.02 \cdot \text{ADV}_{t-1,i} / A$ by intersecting $[-w_{\max}, w_{\max}]$ with $[h_i - \Delta_{\max,i},\, h_i + \Delta_{\max,i}]$ into exact asymmetric box bounds $[\ell_i, u_i]$:
 
 $$
 \max_{w_i \in [\ell_i, u_i]} \; s_i w_i - \frac{1}{2}\tilde{d}_i w_i^2 - \kappa_i |w_i - h_i| - \eta_i |w_i - h_i|^{3/2} - \tau |w_i|.
 $$
+
+Tight limits can leave no portfolio that is neutral and within the gross cap, for example after a beta jump. The limits then widen by the smallest of $\{2, 4, 8, 32, 128\}$ that restores feasibility, or are dropped if none does. `last_allocator_info["adv_cap_multiple"]` reports the multiple used ($1$ when the limits held). A name whose latest return is missing is not traded at all.
 
 Setting the derivative with respect to $\delta_i = |w_i - h_i| > 0$ to zero yields a quadratic equation in $u = \sqrt{\delta_i}$:
 

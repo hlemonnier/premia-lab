@@ -779,7 +779,8 @@ def allocate_portfolio(
         if _fallback:
             raise RuntimeError(
                 f"allocator failed to certify solution (gap={cert['gap']:.3e}, "
-                f"eq={cert['eq_residual']:.3e}, gross_ex={cert['gross_excess']:.3e})"
+                f"eq={cert['eq_residual']:.3e}, gross_ex={cert['gross_excess']:.3e}); "
+                "the targets and caps may not be jointly feasible"
             )
         # Certified matched-diagonal fallback (preserves caps, neutrality, and gross cap)
         sub_info: dict = {}

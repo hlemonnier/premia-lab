@@ -225,7 +225,7 @@ def run_backtest(
     aum: float = 0.0,
     adv: Optional[np.ndarray] = None,
     sigma: Optional[np.ndarray] = None,
-    impact_coeff: float = 0.5,
+    impact_coeff: Optional[float] = None,
 ) -> BacktestResult:
     """Execute a strictly causal close-to-close portfolio replay.
 
@@ -258,7 +258,12 @@ def run_backtest(
     end_day : int, optional
         Exclusive end index for input slice (defaults to ``T``). Rebalances run over
         ``range(start_day, end_day - 1)``.
+    impact_coeff : float, optional
+        Almgren-Chriss coefficient ``Y`` charged by the ledger and passed to the policy. Defaults
+        to ``policy.config.impact_coeff`` when the policy has one, else 0.5.
     """
+    if impact_coeff is None:
+        impact_coeff = getattr(getattr(policy, "config", None), "impact_coeff", 0.5)
     r = np.asarray(returns, dtype=np.float64)
     x = np.asarray(characteristics, dtype=np.float64)
     c = np.asarray(costs, dtype=np.float64)
