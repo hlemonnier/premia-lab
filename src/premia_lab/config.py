@@ -5,6 +5,7 @@ no hidden module constants override configuration values.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 from typing import Literal
 
@@ -100,6 +101,9 @@ class PremiaConfig:
     gp_linear_to_quad_scale: float = 0.005
 
     def __post_init__(self) -> None:
+        for name, value in vars(self).items():
+            if isinstance(value, float) and not math.isfinite(value):
+                raise ValueError(f"{name} must be finite")
         if self.standardization not in ("rank_gauss", "winsorized_z"):
             raise ValueError(f"invalid standardization: {self.standardization!r}")
         if self.beta_shrinkage_method not in ("vasicek", "blume", "none"):
@@ -114,6 +118,18 @@ class PremiaConfig:
             raise ValueError("feature_clip must be positive")
         if self.beta_window < 2 or self.beta_min_days < 2:
             raise ValueError("beta_window and beta_min_days must be >= 2")
+        if self.beta_window < self.beta_min_days:
+            raise ValueError("beta_window must be at least beta_min_days")
+        if self.beta_shrink_step < 1 or self.vol_refit_step < 1:
+            raise ValueError("beta_shrink_step and vol_refit_step must be >= 1")
+        if self.vol_refit_window < 21:
+            raise ValueError("vol_refit_window must be >= 21")
+        if self.vol_qlike_ridge < 0:
+            raise ValueError("vol_qlike_ridge must be nonnegative")
+        if self.persistence_half_life <= 0:
+            raise ValueError("persistence_half_life must be positive")
+        if self.residual_half_life <= 0 or self.residual_slope_half_life <= 0:
+            raise ValueError("residual_half_life and residual_slope_half_life must be positive")
         if self.factor_half_life <= 0 or self.specific_half_life <= 0:
             raise ValueError("risk half-lives must be positive")
         if not (0.0 <= self.specific_shrinkage <= 1.0):

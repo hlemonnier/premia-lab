@@ -197,7 +197,7 @@ def paired_sharpe_bootstrap(
             f"Return series must be 1D with matching shape, got {ra.shape} vs {rb.shape}."
         )
     n = ra.size
-    if n < 10:
+    if n < 10 or not (np.isfinite(ra).all() and np.isfinite(rb).all()):
         return {
             "diff": float("nan"),
             "ci_low": float("nan"),
@@ -615,12 +615,14 @@ def summarize_backtest(
         float(daily_turnover * periods_per_year) if np.isfinite(daily_turnover) else float("nan")
     )
 
-    # Fixed-path breakeven cost multiplier (mean gross / mean base cost)
+    # Fixed-path breakeven multiple of the base spread. Impact does not scale with the multiplier.
     mean_gross = float(np.mean(gross)) if n > 0 else float("nan")
     mean_cost = float(np.mean(costs)) if n > 0 else float("nan")
-    if mean_cost > 1e-14 and result.cost_multiplier > 0.0:
-        base_mean_cost = mean_cost / result.cost_multiplier
-        breakeven_mult = float(mean_gross / base_mean_cost)
+    mean_impact = float(np.mean(result.impact_costs)) if result.impact_costs is not None else 0.0
+    mean_spread = mean_cost - mean_impact
+    if mean_spread > 1e-14 and result.cost_multiplier > 0.0:
+        base_mean_spread = mean_spread / result.cost_multiplier
+        breakeven_mult = float((mean_gross - mean_impact) / base_mean_spread)
     else:
         breakeven_mult = float("nan")
     # Breakeven flat one-way bps per dollar traded (gross_return / turnover)

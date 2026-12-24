@@ -13,7 +13,7 @@ from premia_lab.allocator import allocate_portfolio
 from premia_lab.backtest import run_backtest
 from premia_lab.gp_dynamic import gp_unconstrained_step, solve_gp_riccati
 from premia_lab.metrics import capacity_summary, risk_calibration_stats, summarize_backtest
-from premia_lab.policy import _ensure_feasible_trade_cap
+from premia_lab.policy import _feasible_trade_caps
 
 
 def _solve_v3_reference_scipy(
@@ -667,19 +667,19 @@ def test_adv_trade_caps_relax_until_dollar_and_beta_are_jointly_feasible() -> No
     cfg = PremiaConfig()
     # Restoring beta while staying dollar-neutral buys stock 3 against stock 0:
     # b'dw <= (1.5 - 0.5) * tc, so every per-stock cap must reach 0.02.
-    tc = _ensure_feasible_trade_cap(held, cap, np.full(4, 0.0055), beta, cfg)
-    assert tc is not None
+    multiple, tc = next(_feasible_trade_caps(held, cap, np.full(4, 0.0055), beta, cfg))
+    assert tc is not None and multiple == 4.0
     assert np.all(tc >= 0.02)
     assert np.all(tc <= 0.04 + 1e-15)  # smallest doubling that works, not "uncapped"
 
     # Caps that already work are returned untouched
     wide = np.full(4, 0.021)
-    assert np.array_equal(_ensure_feasible_trade_cap(held, cap, wide, beta, cfg), wide)
+    assert np.array_equal(next(_feasible_trade_caps(held, cap, wide, beta, cfg))[1], wide)
 
     # Betas equal up to noise make the beta row redundant, so it must not loosen tight caps
     flat = 1.0 + 1e-8 * np.array([1.0, -1.0, 1.0, -1.0])
     tight = np.full(4, 1e-9)
-    assert np.array_equal(_ensure_feasible_trade_cap(held, cap, tight, flat, cfg), tight)
+    assert np.array_equal(next(_feasible_trade_caps(held, cap, tight, flat, cfg))[1], tight)
 
 
 @pytest.mark.parametrize("policy_cls", [PremiaPolicy, GarleanuPedersenPolicy])

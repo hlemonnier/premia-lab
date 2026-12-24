@@ -47,8 +47,10 @@ from .config import PremiaConfig, make_preset
 from .policy import (
     ForecastResult,
     PremiaPolicy,
-    _ensure_feasible_trade_cap,
+    _adv_trade_cap,
     _ex_ante_neutral_vol,
+    _vol_target_risk_aversion,
+    allocate_within_trade_caps,
 )
 from .transforms import build_basis, standardize_vector
 
@@ -286,23 +288,23 @@ class GarleanuPedersenPolicy(PremiaPolicy):
         B_risk = B_beta if cfg.include_beta_in_risk else B_base
         D_alpha = B_beta if cfg.include_beta_in_alpha else B_base
 
-        # Combine characteristic factor root M_fac = B_risk @ L with causal latent PCA root
+        # Combine characteristic factor root M_fac = B_risk @ L with latent PCA and market roots
         M_fac = B_risk @ L
-        if forecast_bundle.pca_factors is not None and forecast_bundle.pca_factors.shape[2] > 0:
-            M_pca = forecast_bundle.pca_factors[step_idx]
-            M_tot = np.hstack([M_fac, M_pca])
-            B_alloc = np.hstack([B_risk, M_pca])
-            k_pca = M_pca.shape[1]
-            L_alloc = np.zeros((L.shape[0] + k_pca, L.shape[1] + k_pca), dtype=np.float64)
+        M_unit = forecast_bundle.unit_risk_factors(step_idx, cfg)
+        k_unit = M_unit.shape[1]
+        if k_unit > 0:
+            M_tot = np.hstack([M_fac, M_unit])
+            B_alloc = np.hstack([B_risk, M_unit])
+            L_alloc = np.zeros((L.shape[0] + k_unit, L.shape[1] + k_unit), dtype=np.float64)
             L_alloc[: L.shape[0], : L.shape[1]] = L
-            L_alloc[L.shape[0] :, L.shape[1] :] = np.eye(k_pca, dtype=np.float64)
+            L_alloc[L.shape[0] :, L.shape[1] :] = np.eye(k_unit, dtype=np.float64)
         else:
             M_tot = M_fac
             B_alloc = B_risk
             L_alloc = L
 
-        Sigma = np.diag(d) + M_tot @ M_tot.T
-        Sigma = 0.5 * (Sigma + Sigma.T)
+        Sigma = M_tot @ M_tot.T  # exactly symmetric
+        Sigma[np.diag_indices(n)] += d
 
         prem = forecast_bundle.premia[step_idx]
         phi = forecast_bundle.feature_persistence[step_idx]
@@ -312,14 +314,9 @@ class GarleanuPedersenPolicy(PremiaPolicy):
         # Causal ex-ante volatility cap (matching PremiaPolicy's stateless risk discipline)
         gamma_eff = cfg.risk_aversion
         if cfg.target_vol is not None:
-            sigma_target_daily = cfg.target_vol / math.sqrt(252.0)
-            sigma_ex_ante = _ex_ante_neutral_vol(mu_raw, d, B_alloc, L_alloc, beta, cfg)
-            if sigma_ex_ante > 1e-12:
-                ratio = sigma_ex_ante / sigma_target_daily
-                if cfg.vol_target_mode == "cap":
-                    gamma_eff = cfg.risk_aversion * max(1.0, ratio)
-                else:
-                    gamma_eff = cfg.risk_aversion * float(np.clip(ratio, 0.5, 4.0))
+            gamma_eff = _vol_target_risk_aversion(
+                _ex_ante_neutral_vol(mu_raw, d, B_alloc @ L_alloc, beta, cfg), cfg
+            )
 
         # Construct causal quadratic trading-cost matrix Lambda = diag(lam_vec):
         # 1) Spread proxy: 0.5 * lam_spread * dw_ref^2 = c * dw_ref => lam_spread = 2 * c / dw_ref
@@ -328,8 +325,10 @@ class GarleanuPedersenPolicy(PremiaPolicy):
         lam_vec = (2.0 * cost_vec) / dw_ref + c2_ext
 
         # 2) Almgren-Chriss market impact linearization + hard ADV trade cap when aum > 0
-        trade_cap: np.ndarray | None = None
+        adv_cap: np.ndarray | None = None
         Y_eff = cfg.impact_coeff if impact_coeff is None else float(impact_coeff)
+        if cfg.impact_aware and aum > 0.0 and adv is None:
+            raise ValueError("impact-aware rebalancing with aum > 0 requires adv")
         if aum > 0.0 and adv is not None:
             adv_vec = np.maximum(np.asarray(adv, dtype=np.float64), 1.0)
             if sigma is not None:
@@ -341,10 +340,7 @@ class GarleanuPedersenPolicy(PremiaPolicy):
                 lam_ac = (2.0 * Y_eff * sig_vec * np.sqrt(float(aum) / adv_vec)) / math.sqrt(dw_ref)
                 lam_vec = lam_vec + lam_ac
             if cfg.impact_aware:
-                raw_tc = np.maximum((cfg.max_adv_participation * adv_vec) / float(aum), 0.0)
-                trade_cap = _ensure_feasible_trade_cap(
-                    held, np.full(n, cfg.weight_cap, dtype=np.float64), raw_tc, beta, cfg
-                )
+                adv_cap = _adv_trade_cap(adv_vec, aum, cfg)
 
         # Strictly positive floor so DARE is always well-conditioned even at zero cost
         lam_floor = 1e-8 * gamma_eff * np.maximum(d, cfg.variance_floor)
@@ -374,37 +370,38 @@ class GarleanuPedersenPolicy(PremiaPolicy):
             cfg,
         )
 
-        # Check whether w_eq already satisfies box, trade_cap, and gross_cap strictly
         cap_vec = np.full(n, cfg.weight_cap, dtype=np.float64)
-        if trade_cap is not None:
-            lo_raw = np.maximum(-cap_vec, held - trade_cap)
-            hi_raw = np.minimum(cap_vec, held + trade_cap)
-            snap = np.clip(held, -cap_vec, cap_vec)
-            lo_box = np.where(lo_raw <= hi_raw, lo_raw, snap)
-            hi_box = np.where(lo_raw <= hi_raw, hi_raw, snap)
-        else:
-            lo_box = -cap_vec
-            hi_box = cap_vec
-
-        box_feasible = bool(
-            np.all(w_eq >= lo_box - 1e-12) and np.all(w_eq <= hi_box + 1e-12)
-        )
         gross_eq = float(np.sum(np.abs(w_eq)))
         gross_feasible = gross_eq <= cfg.gross_cap + 1e-12
-
         info: dict = {}
-        if box_feasible and gross_feasible and np.isfinite(w_eq).all():
-            w = w_eq
-            info.update(
-                status="ok",
-                gap=0.0,
-                factor_residual=0.0,
-                eq_residual=0.0,
-                gross=gross_eq,
-                gross_excess=0.0,
-                iterations=0,
+
+        def solve(trade_cap: np.ndarray | None) -> np.ndarray:
+            # Check whether w_eq already satisfies box, trade_cap, and gross_cap strictly
+            if trade_cap is not None:
+                lo_raw = np.maximum(-cap_vec, held - trade_cap)
+                hi_raw = np.minimum(cap_vec, held + trade_cap)
+                snap = np.clip(held, -cap_vec, cap_vec)
+                lo_box = np.where(lo_raw <= hi_raw, lo_raw, snap)
+                hi_box = np.where(lo_raw <= hi_raw, hi_raw, snap)
+            else:
+                lo_box = -cap_vec
+                hi_box = cap_vec
+
+            box_feasible = bool(
+                np.all(w_eq >= lo_box - 1e-12) and np.all(w_eq <= hi_box + 1e-12)
             )
-        else:
+            if box_feasible and gross_feasible and np.isfinite(w_eq).all():
+                info.update(
+                    status="ok",
+                    gap=0.0,
+                    factor_residual=0.0,
+                    eq_residual=0.0,
+                    gross=gross_eq,
+                    gross_excess=0.0,
+                    iterations=0,
+                )
+                return w_eq
+
             # Project w_eq onto exact feasible polytope in the Bellman curvature metric
             # G_tilde = diag(gamma*d + rho*diag(A_xx) + lam) + gamma * M_tot M_tot'
             # Centered at w_eq so transition across constraint boundary is 100% continuous.
@@ -414,7 +411,7 @@ class GarleanuPedersenPolicy(PremiaPolicy):
                 + gamma_eff * (M_tot @ (M_tot.T @ w_eq))
                 - lam_vec * held
             )
-            w = allocate_portfolio(
+            return allocate_portfolio(
                 mu_proj,
                 held,
                 d_proj,
@@ -436,6 +433,10 @@ class GarleanuPedersenPolicy(PremiaPolicy):
                 tol=cfg.allocator_tol,
                 info=info,
             )
+
+        w, info["adv_cap_multiple"] = allocate_within_trade_caps(
+            solve, held, beta, cfg, adv_cap=adv_cap, tradable=np.isfinite(R_hist[-1])
+        )
 
         # Exact causal ex-ante portfolio volatility of returned weights under full Sigma_t
         ex_ante_var = float((d * w) @ w + (M_tot.T @ w) @ (M_tot.T @ w))

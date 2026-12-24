@@ -59,6 +59,8 @@ $$
 \beta_{t,i}^{\text{shrunk}} = \frac{\tau_t^2}{\tau_t^2 + v_{t,i}}\,\hat{\beta}_{t,i} + \frac{v_{t,i}}{\tau_t^2 + v_{t,i}}\,\bar{\beta}_t.
 $$
 
+Names with missing days in the window are fitted on the days they were observed (their own $\bar{m}$, $\bar{R}_i$ and residual degrees of freedom). A name with fewer than $20$ observed days has no estimate of its own ($v_{t,i} = \infty$) and takes the cross-sectional mean $\bar{\beta}_t$.
+
 A causal Blume (1975) slope tracker is also supported (`beta_shrinkage_method="blume"`).
 
 ---
@@ -77,6 +79,11 @@ $$
 $$
 
 where $\epsilon_s = 10^{-6}\max(\operatorname{tr}(\mathbf{A}_s)/M, 10^{-12})$. Idiosyncratic squared residuals $u_{s,i}^2$ accumulate in an EWMA (half-life $126$d), shrunk $20\%$ toward their cross-sectional median and floored at $10^{-6}$ to form $d_{\text{slow}}$.
+
+Only names with an observed return enter a day's regression, and each name's EWMA of $u_{s,i}^2$ runs over its own observed days. Names observed on fewer than $20$ days are given the cross-sectional median variance.
+
+### Market Variance for Directional Books
+$\mathbf{F}_t$ is estimated on market-hedged returns, so it holds none of the variance of $m_s$. When the book may carry market exposure (`beta_neutral=False` or `beta_target != 0`), the allocator, the volatility target and the reported ex-ante variance add the unit-variance factor $\sigma_{m,t}\,\boldsymbol{\beta}_t$, with $\sigma_{m,t}^2$ a causal demeaned EWMA variance of $m_s$ (half-life $126$d). A beta-neutral book has $\boldsymbol{\beta}_t^\top \mathbf{w} = 0$, so the default presets are unaffected.
 
 ### Sandwich Estimation-Error Debiasing & OAS Correlation Shrinkage
 Factor returns accumulate into a demeaned, Bessel-corrected EWMA covariance $\mathbf{F}_{\text{raw}}$ (half-life $126$d). Because cross-sectional OLS/WLS factor returns contain sampling noise $\operatorname{Cov}(\mathbf{f}_s - \mathbf{f}_s^{\text{true}} \mid \mathbf{B}_{s-1}) = \mathbf{A}_{\text{reg}}^{-1} \mathbf{A}_s \mathbf{A}_{\text{reg}}^{-1}$, we maintain an EWMA $\bar{\mathbf{E}}_s$ of this exact **regularized WLS sandwich covariance** restricted to active columns ($\operatorname{diag}(\mathbf{A}_s) > 10^{-10}\sum d_{s-1,i}^{-1}$). Inactive all-zero warmup columns contribute identically $0$, preventing singular-inversion blowups during staggered feature warmups.
@@ -137,7 +144,7 @@ c_k = \frac{t_k^2}{t_k^2 + \tau_{\text{prior}}}, \qquad
 \hat{\boldsymbol{\theta}}_{\text{EB}} = c_{\text{global}}\,(\mathbf{c} \odot \hat{\boldsymbol{\theta}}),
 $$
 
-with $s_{\text{EB}} = 1.0$, $\tau_{\text{prior}} = 1.0$. Under pure noise ($W \approx P$), $c_{\text{global}} \to 0$, collapsing gross leverage and fee burn instead of chasing sampling noise.
+with $s_{\text{EB}} = 1.0$, $\tau_{\text{prior}} = 1.0$ and $P$ the number of columns that have had any data so far (an all-zero warmup column cannot add to $W$). Under pure noise ($W \approx P$), $c_{\text{global}} \to 0$, collapsing gross leverage and fee burn instead of chasing sampling noise.
 
 ### Optional Pooled Residual Mean-Reversion (`residuals.py`)
 An $O(TN)$ pooled cross-sectional AR(1) overlay estimates a single Fama-MacBeth Empirical-Bayes-shrunk slope on $5$-day EWMA standardized residuals $z_{s,i} = \operatorname{clip}(u_{s,i}/\sqrt{d_{s,i}}, -5, 5)$ and projects predictions orthogonally to $[\mathbf{1}, \mathbf{D}_\alpha]$. Based on Dev+Val ablations, `use_residual_alpha` defaults to `False`.
@@ -157,7 +164,7 @@ For each feature $k$, we maintain a causal cross-sectional autocorrelation $\hat
    H_{\text{eff}}(t) = \operatorname{clip}\!\left(\frac{1}{c_{\text{rt}}(1 - \bar{\phi}_{\text{eff},t})},\; H_{\min},\; H_{\max}\right), \qquad \boldsymbol{\kappa}_t = \frac{\mathbf{c}_t}{H_{\text{eff}}(t)},
    $$
    with $H_{\min} = 2.0$, $H_{\max} = 20.0$.
-3. **Stateless Ex-Ante Volatility Cap**: computing the unconstrained neutral portfolio's ex-ante daily volatility $\sigma_{\text{ex-ante}}$ via Woodbury, effective risk aversion is $\gamma_{\text{eff}} = \gamma \cdot \max(1,\; \sigma_{\text{ex-ante}} / (\sigma_{\text{target}} / \sqrt{252}))$ (`vol_target_mode="cap"`, $\sigma_{\text{target}} = 10\%$ annualized). Risk aversion tightens during volatility spikes without relaxing below baseline in quiet regimes.
+3. **Stateless Ex-Ante Volatility Cap**: computing the unconstrained neutral portfolio's ex-ante daily volatility $\sigma_{\text{ex-ante}}$ via Woodbury, effective risk aversion is $\gamma_{\text{eff}} = \gamma \cdot \max(1,\; \sigma_{\text{ex-ante}} / (\sigma_{\text{target}} / \sqrt{252}))$ (`vol_target_mode="cap"`, $\sigma_{\text{target}} = 10\%$ annualized). Risk aversion tightens during volatility spikes without relaxing below baseline in quiet regimes. `vol_target_mode="scale"` also relaxes it in quiet regimes, down to $0.5\,\gamma$.
 
 ---
 
@@ -203,14 +210,18 @@ At portfolio scale $A > 0$, realized daily execution cost splits into linear bid
 
 $$
 f_{\text{spread},t} = \mathbf{c}_t^\top |\Delta \mathbf{w}_t|, \qquad
-f_{\text{impact},t} = \sum_{i=1}^N Y\,\sigma_{t-1,i}\sqrt{\frac{A\,|\Delta w_{t,i}|}{\max(\text{ADV}_{t-1,i}, 1)}}\,|\Delta w_{t,i}|.
+f_{\text{impact},t} = \sum_{i=1}^N Y\,\sigma_{t,i}\sqrt{\frac{A\,|\Delta w_{t,i}|}{\max(\text{ADV}_{t,i}, 1)}}\,|\Delta w_{t,i}|.
 $$
 
-When `impact_aware=True`, the policy amortizes exact 3/2-power impact directly into the convex allocator with per-stock coefficient $\eta_i = Y\,\sigma_{t-1,i}\sqrt{A / \text{ADV}_{t-1,i}} / H_{\text{eff}}(t)$ and enforces hard daily volume participation limits $|\Delta w_{t,i}| \le \Delta_{\max,i} = 0.02 \cdot \text{ADV}_{t-1,i} / A$ by intersecting $[-w_{\max}, w_{\max}]$ with $[h_i - \Delta_{\max,i},\, h_i + \Delta_{\max,i}]$ into exact asymmetric box bounds $[\ell_i, u_i]$:
+$\sigma_{t,i}$ and $\text{ADV}_{t,i}$ are trailing 21-day estimates that include day $t$, so they are known only at the close where the trade happens.
+
+When `impact_aware=True`, the policy amortizes exact 3/2-power impact directly into the convex allocator with per-stock coefficient $\eta_i = Y\,\sigma_{t,i}\sqrt{A / \text{ADV}_{t,i}} / H_{\text{eff}}(t)$ and enforces daily volume participation limits $|\Delta w_{t,i}| \le \Delta_{\max,i} = 0.02 \cdot \text{ADV}_{t,i} / A$ by intersecting $[-w_{\max}, w_{\max}]$ with $[h_i - \Delta_{\max,i},\, h_i + \Delta_{\max,i}]$ into exact asymmetric box bounds $[\ell_i, u_i]$:
 
 $$
 \max_{w_i \in [\ell_i, u_i]} \; s_i w_i - \frac{1}{2}\tilde{d}_i w_i^2 - \kappa_i |w_i - h_i| - \eta_i |w_i - h_i|^{3/2} - \tau |w_i|.
 $$
+
+Tight limits can leave no portfolio that is neutral and within the gross cap, for example after a beta jump. The limits then widen by the smallest of $\{2, 4, 8, 32, 128\}$ that restores feasibility, or are dropped if none does. `last_allocator_info["adv_cap_multiple"]` reports the multiple used ($1$ when the limits held). A name whose latest return is missing is not traded at all.
 
 Setting the derivative with respect to $\delta_i = |w_i - h_i| > 0$ to zero yields a quadratic equation in $u = \sqrt{\delta_i}$:
 
@@ -278,8 +289,20 @@ Dollar and shrunk-beta neutrality are enforced via Schur complement in the Bellm
 ## 9. Honest Limitations & Rejected Modeling Choices
 
 1. **Survivorship Bias in US Equities**: Selecting $180$ liquid contemporary S&P 500 constituents continuously listed since `2009-01-01` introduces upward survivorship bias in passive long-only returns (and mild selection bias in cross-sectional spreads). Every claim is therefore evaluated jointly against the **50-year survivorship-free Ken French 49 Industry panel** (value-weighted CRSP portfolios including delistings).
-2. **Post-2015 Industry Return-Only Alpha Decay**: On Ken French 49 Industries (`2016–2025` Locked OOS), return-only signals decayed sharply (`legacy_n0` fell to `-0.383` SR, `baseline_ols` to `-0.735`). `premia_v2_full` causally detected the SNR drop via Empirical Bayes and GP attenuation, cutting exposure to `0.15x` gross and fees to `3.2 bps/yr` (`-1.11%` MaxDD, `+0.057` SR) and earning `+0.433 / +0.427` under 2x/3x fee stress.
+2. **Industry Return-Only Alpha Is Mostly Pre-1996**: On Ken French 49 Industries, `96%` of the log growth of `premia_v2_full` came in `1975–1995`, when one-way trading costs were above `0.50%` (Jones, 2002) against the `6.82 bps` median charged here. The Dev profit breaks even at `4.4x` the charged cost on a fixed trading path. In Locked OOS (`2016–2025`) return-only signals lost money (`legacy_n0` `-0.383` SR, `baseline_ols` `-0.735`), and `premia_v2_full` shows no measurable alpha (`+0.057` SR, DSR `0.059`). Empirical Bayes and GP attenuation limited its losses by cutting exposure to `0.15x` gross and fees to `3.2 bps/yr` (`-1.11%` MaxDD).
 3. **Why Quadratic Expansion & Residual Overlays Stayed Off by Default**:
    * *Quadratic terms (`include_quadratic=True`)* degraded 40-year survivorship-free KF49 Dev+Val Sharpe from `+1.155` to `+0.355` and hurt stationary linear synthetic performance (`+2.358 → +2.128`), so it was rejected prior to OOS unlock. On the subsequent US equities Locked OOS split, `premia_v2_quadratic` happened to reach `+0.795`—we report this transparently without retroactively changing the frozen default.
    * *Pooled idiosyncratic residual reversal (`use_residual_alpha=True`)* added essentially zero net benefit after transaction costs on both real panels (`+1.030` vs `+1.028` on 50y KF49; `+0.500` vs `+0.523` on US Equities OOS) and remained disabled.
 4. **Execution Model Idealizations**: Close-to-close proportional (and optional quadratic) trading costs omit intraday market impact, short-borrow fees, locate constraints, and corporate-action execution frictions. This is quantitative research software, not a live trading system.
+5. **Known Approximations, Measured and Left Unchanged**: five changes to the frozen model were measured on 2026-12-24, on Dev+Val only. None improves the net Sharpe measurably, so the frozen model stays as published. Each cell is the paired change in net Sharpe with its $95\%$ block-bootstrap interval, against `premia_v2_full` (against `premia_v3_hybrid_risk` for the GLS row). The US panel is a later download than the published one.
+
+   | Change | KF49 Dev+Val | US equities Dev+Val |
+   |---|---:|---:|
+   | Persistence $\hat{\phi}_k$ ignores the all-zero warmup of late characteristics (it starts at $0$ today) | -0.003 [-0.113, +0.145] | +0.001 [-0.073, +0.075] |
+   | Specific variance corrected for the degrees of freedom of the daily regression | -0.011 [-0.209, +0.181] | +0.021 [-0.029, +0.071] |
+   | Premia GLS includes the latent PCA factors of hybrid presets | +0.005 [-0.009, +0.019] | -0.054 [-0.198, +0.092] |
+   | Training residuals clipped at $3\sigma$ | +0.001 [-0.027, +0.028] | -0.035 [-0.125, +0.056] |
+   | Premia trained on 5-day signal lags, without decay attenuation | -0.535 [-0.809, -0.243] | -0.173 [-0.485, +0.122] |
+
+   The degrees-of-freedom correction also makes the KF49 volatility forecast worse (`vol_ratio` from `1.007` to `0.966`).
+6. **Numerically Fragile Cells**: rerunning the KF49 benchmark on the same data on another machine moves 161 of its 170 net Sharpe values by less than `0.001`. The exceptions are `premia_v2_no_condvol` at 3x cost on Val (`0.0012`) and `premia_v2_quadratic` at 2x and 3x cost, whose Locked OOS Sharpe at 3x goes from `-0.146` to `+0.115`. That book holds almost nothing there (mean gross exposure `0.060`), so rounding can decide which trades happen. Do not read anything into that cell.

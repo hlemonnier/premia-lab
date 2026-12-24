@@ -1,7 +1,8 @@
 """Single-pass causal factor & idiosyncratic risk engine.
 
 Key upgrades over legacy N0:
-- Single streaming pass O(T * (N*M + M^2)) with safe T >= 1 warmup (no 0/0 NaNs).
+- Single causal pass O(T * (N*M + M^2)) with safe T >= 1 warmup (no 0/0 NaNs). Only the
+  specific-variance recursion runs day by day; everything else is stacked over days.
 - Causal WLS cross-sectional factor returns with explicit intercept.
 - Demeaned EWMA factor covariance with analytical OAS/Ledoit-Wolf correlation
   shrinkage and cross-sectional estimation-error debiasing (no arbitrary 0.3 discount).
@@ -20,7 +21,7 @@ import numpy as np
 from scipy.linalg import eigh as scipy_eigh
 
 from .config import PremiaConfig
-from .transforms import build_design_matrix
+from .transforms import DAY_CHUNK, build_daily_designs, ewma_sums, median
 
 
 @dataclass
@@ -34,6 +35,7 @@ class RiskSeries:
     vol_scale_common: np.ndarray  # (T,): conditional specific variance multiplier
     vol_scale_factor: np.ndarray  # (T, M): conditional factor variance multipliers
     shrinkage_intensity: np.ndarray  # (T,): OAS/LW shrinkage delta_t
+    market_var: np.ndarray        # (T,): EWMA variance of the equal-weighted market
     pca_factors: np.ndarray | None = None  # (T, N, k_pca): causal latent residual factor roots
 
 
@@ -65,17 +67,16 @@ def _fit_qlike_har(
     w = np.zeros(p + 1, dtype=np.float64)
     w[0] = float(np.log(np.clip(np.mean(y_safe), 0.25, 4.0)))
 
-    def loss(wv: np.ndarray) -> float:
+    def loss_and_ratio(wv: np.ndarray) -> tuple[float, np.ndarray]:
         eta = np.clip(Z @ wv, -5.0, 5.0)
-        return float(np.mean(y_safe * np.exp(-eta) + eta) + 0.5 * float(pen @ (wv * wv)))
+        ratio = y_safe * np.exp(-eta)
+        return float(np.mean(ratio + eta) + 0.5 * float(pen @ (wv * wv))), ratio
 
-    cur_loss = loss(w)
+    cur_loss, r = loss_and_ratio(w)
     # Near the optimum the predicted decrease is below the rounding error of the loss, so the
     # line search allows for that error instead of rejecting good Newton steps.
     rounding = 8.0 * np.finfo(np.float64).eps
     for _ in range(max_iter):
-        eta = np.clip(Z @ w, -5.0, 5.0)
-        r = y_safe * np.exp(-eta)
         grad = (Z.T @ (1.0 - r)) / n + pen * w
         if float(np.max(np.abs(grad))) <= tol:
             break
@@ -92,11 +93,11 @@ def _fit_qlike_har(
         accepted = False
         for _ in range(20):
             cand = w + t_step * step
-            c_loss = loss(cand)
+            c_loss, c_ratio = loss_and_ratio(cand)
             slack = rounding * max(1.0, abs(cur_loss))
             if np.isfinite(c_loss) and c_loss <= cur_loss + 1e-4 * t_step * slope + slack:
                 w = cand
-                cur_loss = c_loss
+                cur_loss, r = c_loss, c_ratio
                 accepted = True
                 break
             t_step *= 0.5
@@ -110,50 +111,87 @@ def _fit_qlike_har(
 
 def _predict_qlike(w: np.ndarray, x: np.ndarray, lo: float, hi: float) -> np.ndarray:
     """Predict bounded conditional variance multipliers from fitted QLIKE weights."""
-    x_arr = np.asarray(x, dtype=np.float64)
-    eta = np.clip(w[0] + x_arr @ w[1:], -4.0, 4.0)
+    eta = np.clip(w[0] + x @ w[1:], -4.0, 4.0)
     pred = np.exp(eta)
     return np.clip(pred, lo, hi)
 
 
+def _symmetrized(F: np.ndarray) -> np.ndarray:
+    """Return ``(F + F') / 2`` for each matrix of a ``(days, M, M)`` stack."""
+    return 0.5 * (F + F.transpose(0, 2, 1))
+
+
+def _diagonals(F: np.ndarray) -> np.ndarray:
+    """Return the ``(days, M)`` diagonals of a ``(days, M, M)`` stack."""
+    return np.diagonal(F, axis1=1, axis2=2)
+
+
+def _outer(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Return the daily outer products ``x_t y_t'`` of two ``(days, M)`` arrays."""
+    return x[:, :, None] * y[:, None, :]
+
+
 def _oas_correlation_shrinkage(
-    F: np.ndarray, t_eff: float, cfg: PremiaConfig
-) -> tuple[np.ndarray, float]:
-    """Shrink factor covariance toward diagonal variances using OAS / Ledoit-Wolf.
+    F: np.ndarray, t_eff: np.ndarray, cfg: PremiaConfig
+) -> tuple[np.ndarray, np.ndarray]:
+    """Shrink daily factor covariances toward diagonal variances using OAS / Ledoit-Wolf.
 
     Applying Oracle Approximating Shrinkage (Chen et al., 2010) on the factor
     correlation matrix preserves heterogeneous factor variances while
     regularizing noisy off-diagonal correlations according to ``t_eff``.
     """
-    M = F.shape[0]
-    F_sym = 0.5 * (F + F.T)
+    n_days, M = F.shape[:2]
+    F_sym = _symmetrized(F)
     if M <= 1 or cfg.factor_cov_shrinkage == "none":
-        return F_sym, 0.0
+        return F_sym, np.zeros(n_days, dtype=np.float64)
 
-    diag = np.maximum(np.diag(F_sym), 1e-16)
-    std = np.sqrt(diag)
+    std = np.sqrt(np.maximum(_diagonals(F_sym), 1e-16))
     inv_std = 1.0 / std
-    corr = F_sym * np.outer(inv_std, inv_std)
-    corr = np.clip(corr, -1.0, 1.0)
-    np.fill_diagonal(corr, 1.0)
+    corr = np.clip(F_sym * _outer(inv_std, inv_std), -1.0, 1.0)
+    diag_idx = np.arange(M)
+    corr[:, diag_idx, diag_idx] = 1.0
 
     if cfg.factor_cov_shrinkage == "fixed":
-        delta = float(np.clip(cfg.factor_cov_fixed_shrinkage, 0.0, 1.0))
+        delta = np.full(n_days, np.clip(cfg.factor_cov_fixed_shrinkage, 0.0, 1.0))
     else:
-        tr_r2 = float(np.sum(corr * corr))
+        tr_r2 = np.sum((corr * corr).reshape(n_days, M * M), axis=1)
         num = (1.0 - 2.0 / M) * tr_r2 + float(M * M)
-        den = (max(t_eff, 1.0) + 1.0 - 2.0 / M) * max(tr_r2 - M, 1e-12)
-        delta = float(np.clip(num / den, 0.0, 1.0))
+        den = (np.maximum(t_eff, 1.0) + 1.0 - 2.0 / M) * np.maximum(tr_r2 - M, 1e-12)
+        delta = np.clip(num / den, 0.0, 1.0)
 
-    corr_shrunk = (1.0 - delta) * corr + delta * np.eye(M, dtype=np.float64)
-    F_shrunk = corr_shrunk * np.outer(std, std)
-    return 0.5 * (F_shrunk + F_shrunk.T), delta
+    d = delta[:, None, None]
+    corr_shrunk = (1.0 - d) * corr + d * np.eye(M, dtype=np.float64)
+    return _symmetrized(corr_shrunk * _outer(std, std)), delta
 
 
 def _psd_square_root(F: np.ndarray, scale: float = 1.0) -> np.ndarray:
-    """Return symmetric-eigenvalue square root ``L`` with ``L @ L.T = scale * PSD(F)``."""
-    ev, Q = np.linalg.eigh(0.5 * (F + F.T))
-    return Q * np.sqrt(np.maximum(ev, 0.0) * scale)
+    """Return daily symmetric-eigenvalue roots ``L`` with ``L @ L.T = scale * PSD(F)``."""
+    ev, Q = np.linalg.eigh(_symmetrized(F))
+    return Q * np.sqrt(np.maximum(ev, 0.0) * scale)[:, None, :]
+
+
+def _factor_return_noise(A: np.ndarray, A_reg: np.ndarray, active: np.ndarray) -> np.ndarray:
+    """Daily sampling covariances ``A_reg^{-1} A A_reg^{-1}`` of the WLS factor returns.
+
+    This is the exact regularized WLS sandwich covariance of ``f = A_reg^{-1} B_c' D^{-1} e_c``.
+    It is restricted to ``active`` (non-warmup) columns so all-zero warmup features contribute
+    0.0 instead of blowing up via 1 / reg_eps. Days with a singular ``A_reg`` contribute 0.0.
+    """
+    est_cov = np.zeros_like(A)
+    for pattern in np.unique(active, axis=0):
+        cols = np.flatnonzero(pattern)
+        if cols.size == 0:
+            continue
+        block = np.ix_(np.flatnonzero((active == pattern).all(axis=1)), cols, cols)
+        try:
+            half = np.linalg.solve(A_reg[block], A[block])
+            est_cov[block] = _symmetrized(np.linalg.solve(A_reg[block], half.transpose(0, 2, 1)))
+        except np.linalg.LinAlgError:
+            if len(A) > 1:
+                for i in block[0].ravel():
+                    day = slice(i, i + 1)
+                    est_cov[day] = _factor_return_noise(A[day], A_reg[day], active[day])
+    return est_cov
 
 
 def _extract_poet_pca(
@@ -230,6 +268,98 @@ def _extract_poet_pca(
     return U_corr, r_diag
 
 
+def _latent_pca_paths(
+    z: np.ndarray, dof_used: np.ndarray, k: int, cfg: PremiaConfig
+) -> tuple[np.ndarray, np.ndarray]:
+    """Causal residual PCA / POET roots ``(days, N, k)`` and explained shares ``(days, N)``.
+
+    ``z[s]`` holds the residuals of day ``s`` standardized by causal specific risk (days ``< 2``
+    are unused); row ``s`` of the outputs uses ``z[: s + 1]``.
+    """
+    n_days, N = z.shape
+    warmup = 21
+    aP = 2.0 ** (-1.0 / cfg.pca_half_life)
+    S = np.zeros((N, N), dtype=np.float64)
+    m = np.zeros(N, dtype=np.float64)
+    w = 0.0
+    w2 = 0.0
+    roots = np.zeros((n_days, N, k), dtype=np.float64)
+    shares = np.zeros((n_days, N), dtype=np.float64)
+
+    for s in range(2, n_days):
+        S *= aP
+        S += np.multiply.outer(z[s], z[s])
+        m = aP * m + z[s]
+        w = aP * w + 1.0
+        w2 = (aP * aP) * w2 + 1.0
+        if s < warmup or (s - warmup) % cfg.pca_refit_step != 0:
+            roots[s] = roots[s - 1]
+            shares[s] = shares[s - 1]
+            continue
+        mean = m / w
+        denom = w - (w2 / w)
+        C = (S - w * np.outer(mean, mean)) / denom if denom > 1e-9 else S / w
+        C = 0.5 * (C + C.T)
+        inv_sd = 1.0 / np.sqrt(np.maximum(np.diag(C), 1e-12))
+        corr = np.clip(C * np.outer(inv_sd, inv_sd), -1.0, 1.0)
+        np.fill_diagonal(corr, 1.0)
+        t_eff = (w * w) / max(w2, 1e-12)
+        U, r = _extract_poet_pca(corr, k, t_eff, dof_used=int(dof_used[s]))
+        ramp = min(1.0, (s - warmup + 1) / 42.0)
+        roots[s] = U * math.sqrt(ramp)
+        shares[s] = r * ramp
+    return roots, shares
+
+
+def _conditional_vol_scales(
+    cx: np.ndarray, cy: np.ndarray, fx: np.ndarray, fy: np.ndarray, cfg: PremiaConfig
+) -> tuple[np.ndarray, np.ndarray]:
+    """Causal QLIKE HAR variance multipliers of specific and factor risk, by source day.
+
+    Row ``s`` uses predictors and matured labels of days ``<= s``. Weights are refitted every
+    ``cfg.vol_refit_step`` days on all daily observations of the trailing window.
+    """
+    n_days, M, n_h = fx.shape
+    scale_c = np.ones(n_days, dtype=np.float64)
+    scale_f = np.ones((n_days, M), dtype=np.float64)
+    warmup = 63
+    first = warmup + 21
+    if cfg.vol_refit_window < 21:
+        return scale_c, scale_f
+
+    lo, hi = cfg.vol_scale_min, cfg.vol_scale_max
+    for s in range(first, n_days, cfg.vol_refit_step):
+        # Label at date d uses predictor at date d - 1; max(d) = s
+        labels = slice(max(warmup, s + 1 - cfg.vol_refit_window), s + 1)
+        inputs = slice(labels.start - 1, s)
+        w_c = _fit_qlike_har(cx[inputs], cy[labels], ridge=cfg.vol_qlike_ridge)
+        w_f = _fit_qlike_har(
+            fx[inputs].reshape(-1, n_h), fy[labels].ravel(), ridge=cfg.vol_qlike_ridge
+        )
+        # Smooth ramp over first 63 days after fit begins to avoid step jumps
+        days = np.arange(s, min(s + cfg.vol_refit_step, n_days))
+        ramp = np.minimum(1.0, (days - first + 1) / 63.0)[:, None]
+        # One matrix-vector product per day, so a day's result does not depend on later rows
+        raw_c = _predict_qlike(w_c, cx[days][:, None, :], lo, hi)
+        raw_f = _predict_qlike(w_f, fx[days], lo, hi)
+        scale_c[days] = (1.0 + ramp * (raw_c - 1.0))[:, 0]
+        scale_f[days] = 1.0 + ramp * (raw_f - 1.0)
+    return scale_c, scale_f
+
+
+def _market_variance(market: np.ndarray, half_life: float) -> np.ndarray:
+    """Causal demeaned EWMA variance of the market return: row ``t`` uses ``market[:t]``."""
+    T = market.size
+    out = np.zeros(T, dtype=np.float64)
+    a = 2.0 ** (-1.0 / half_life)
+    ones = np.ones(T - 1, dtype=np.float64)
+    w, w2 = ewma_sums(ones, a, 0.0), ewma_sums(ones, a * a, 0.0)
+    m1, m2 = ewma_sums(market[:-1], a, 0.0), ewma_sums(market[:-1] ** 2, a, 0.0)
+    # Bessel denominator is zero for the single observation behind row 1
+    out[2:] = np.maximum(m2 - m1 * m1 / w, 0.0)[1:] / (w - w2 / w)[1:]
+    return out
+
+
 def run_risk_model(
     returns: np.ndarray,
     characteristics: np.ndarray,
@@ -237,14 +367,18 @@ def run_risk_model(
     market: np.ndarray,
     cfg: PremiaConfig,
     *,
-    risk_designs: list[np.ndarray] | None = None,
+    risk_designs: np.ndarray | None = None,
 ) -> RiskSeries:
     """Run the single-pass strictly causal factor + specific risk model.
 
     Row ``t`` of the returned :class:`RiskSeries` uses strictly observations
     ``< t`` (zero look-ahead). Safe for any ``T >= 1`` and arbitrary ``K >= 1``.
+
+    A missing (NaN) return leaves its stock out of that day's regression and variance update. A
+    stock with fewer than ``cfg.beta_min_days`` observations gets the median specific variance.
     """
-    R = np.where(np.isfinite(returns), np.asarray(returns, dtype=np.float64), 0.0)
+    observed = np.isfinite(returns)
+    R = np.where(observed, np.asarray(returns, dtype=np.float64), 0.0)
     X = np.asarray(characteristics, dtype=np.float64)
     T, N = R.shape
     K = X.shape[2]
@@ -271,53 +405,9 @@ def run_risk_model(
             vol_scale_common=vol_scale_common,
             vol_scale_factor=vol_scale_factor,
             shrinkage_intensity=shrinkage_intensity,
+            market_var=np.zeros(T, dtype=np.float64),
             pca_factors=pca_factors,
         )
-
-    # Slow EWMA accumulators
-    aF = 2.0 ** (-1.0 / cfg.factor_half_life)
-    aS = 2.0 ** (-1.0 / cfg.specific_half_life)
-    S2 = np.zeros((M, M), dtype=np.float64)
-    mF = np.zeros(M, dtype=np.float64)
-    wF = 0.0
-    wF2 = 0.0
-
-    E_noise = np.zeros((M, M), dtype=np.float64)
-    wE = 0.0
-
-    U2 = np.zeros(N, dtype=np.float64)
-    wS = 0.0
-    d_slow = np.full(N, cfg.variance_floor, dtype=np.float64)
-    fv_slow = np.full(M, 1e-12, dtype=np.float64)
-
-    # Fast HAR variance-ratio trackers
-    ah = 2.0 ** (-1.0 / np.asarray(cfg.vol_fast_half_lives, dtype=np.float64))
-    n_h = ah.size
-    fast_u = np.zeros((n_h, N), dtype=np.float64)
-    fast_f = np.zeros((n_h, M), dtype=np.float64)
-    mass_fast = np.zeros(n_h, dtype=np.float64)
-
-    cx = np.zeros((T, n_h), dtype=np.float64)
-    cy = np.ones(T, dtype=np.float64)
-    fx = np.zeros((T, M, n_h), dtype=np.float64)
-    fy = np.ones((T, M), dtype=np.float64)
-
-    w_qlike_c = np.zeros(n_h + 1, dtype=np.float64)
-    w_qlike_f = np.zeros(n_h + 1, dtype=np.float64)
-    has_qlike_fit = False
-    vol_warmup = 63
-
-    # Causal residual PCA / POET state (strictly zero-cost when latent_pca_factors == 0)
-    use_pca = k_pca > 0
-    if use_pca:
-        aP = 2.0 ** (-1.0 / cfg.pca_half_life)
-        S_pca = np.zeros((N, N), dtype=np.float64)
-        m_pca = np.zeros(N, dtype=np.float64)
-        wP = 0.0
-        wP2 = 0.0
-        U_corr_cur = np.zeros((N, k_pca), dtype=np.float64)
-        r_diag_cur = np.zeros(N, dtype=np.float64)
-        pca_warmup = 21
 
     # At row t = 1, only R[0] exists (no (X[s-1], R[s]) pair yet);
     # initialize specific variance causally from R[0] dispersion if available.
@@ -325,182 +415,162 @@ def run_risk_model(
     if r0_var > cfg.variance_floor:
         specific_var[1] = r0_var
 
+    if risk_designs is None:
+        risk_designs = build_daily_designs(X, betas, cfg, include_beta=cfg.include_beta_in_risk)
+
     # Forecast row t >= 2 absorbs source day s = t - 1 (returns[s] paired with X[s - 1]).
-    for t in range(2, T):
-        s = t - 1
-        if risk_designs is not None:
-            B = risk_designs[s]
-        else:
-            B = build_design_matrix(X[s - 1], betas[s], cfg, include_beta=cfg.include_beta_in_risk)
+    # Arrays below are indexed by source day s; day 0 has no pair and stays at its initial value.
+    S = T - 1
+    aF = 2.0 ** (-1.0 / cfg.factor_half_life)
+    aS = 2.0 ** (-1.0 / cfg.specific_half_life)
+    eye_M = np.eye(M, dtype=np.float64)
+    sh = cfg.specific_shrinkage
+    excess = np.where(observed, R - betas * market[:, None], 0.0)
+    complete = observed.all(axis=1)
+    n_obs = np.zeros(N, dtype=np.int64)
 
-        e_s = R[s] - betas[s] * market[s]
-
+    # 1. Day-by-day recursion: WLS factor returns f_s weighted by the specific variances d_{s-1}
+    A = np.zeros((S, M, M), dtype=np.float64)
+    ridge = np.zeros(S, dtype=np.float64)
+    sum_w = np.zeros(S, dtype=np.float64)
+    d_slow = np.full((S, N), cfg.variance_floor, dtype=np.float64)
+    inv_d = np.ones(N, dtype=np.float64)
+    U2 = np.zeros(N, dtype=np.float64)
+    wS = np.zeros(N, dtype=np.float64)
+    for s in range(1, S):
+        if not complete[s]:
+            inv_d = np.where(observed[s], inv_d, 0.0)
+            if not observed[s].any():
+                d_slow[s] = d_slow[s - 1] if s > 1 else specific_var[1]
+                inv_d = 1.0 / d_slow[s]
+                continue
         # Causal WLS cross-sectional factor return with explicit weighted intercept
-        if s == 1:
-            inv_d = np.ones(N, dtype=np.float64)
-        else:
-            inv_d = 1.0 / np.maximum(d_slow, cfg.variance_floor)
-        sum_w = float(np.sum(inv_d))
-        e_bar = float((inv_d @ e_s) / sum_w)
-        B_bar = (inv_d @ B) / sum_w
-        e_c = e_s - e_bar
-        B_c = B - B_bar[None, :]
+        B = risk_designs[s]
+        e_s = excess[s]
+        sum_w[s] = w_tot = float(np.add.reduce(inv_d))
+        e_c = e_s - float((inv_d @ e_s) / w_tot)
+        B_c = B - (inv_d @ B) / w_tot
 
-        A = B_c.T @ (B_c * inv_d[:, None])
+        A[s] = A_s = B_c.T @ (B_c * inv_d[:, None])
         rhs = B_c.T @ (inv_d * e_c)
-        tr_avg = max(float(np.trace(A)) / max(M, 1), 1e-12)
-        A_reg = A + (1e-6 * tr_avg) * np.eye(M, dtype=np.float64)
-        f_s = np.linalg.solve(A_reg, rhs)
+        ridge[s] = 1e-6 * max(float(A_s.trace()) / max(M, 1), 1e-12)
+        f_s = np.linalg.solve(A_s + ridge[s] * eye_M, rhs)
         u_s = e_c - B_c @ f_s
-
+        if not complete[s]:
+            u_s[~observed[s]] = 0.0
         factor_returns[s] = f_s
         residuals[s] = u_s
 
-        # Record matured variance-ratio labels BEFORE updating slow denominators (strict causality)
-        u2_s = u_s * u_s
-        f2_s = f_s * f_s
-        if s >= 2:
-            cy[s] = float(np.mean(u2_s / np.maximum(d_slow, cfg.variance_floor)))
-            fy[s] = f2_s / np.maximum(fv_slow, 1e-12)
-            if use_pca:
-                # Standardize residual using strictly causal d_slow (< s) before updating d_slow
-                z_u = np.clip(u_s / np.sqrt(np.maximum(d_slow, cfg.variance_floor)), -6.0, 6.0)
-                S_pca = aP * S_pca + np.outer(z_u, z_u)
-                m_pca = aP * m_pca + z_u
-                wP = aP * wP + 1.0
-                wP2 = (aP * aP) * wP2 + 1.0
-                if s >= pca_warmup and (s - pca_warmup) % cfg.pca_refit_step == 0:
-                    mean_p = m_pca / wP
-                    denom_p = wP - (wP2 / wP)
-                    if denom_p > 1e-9:
-                        C_pca = (S_pca - wP * np.outer(mean_p, mean_p)) / denom_p
-                    else:
-                        C_pca = S_pca / wP
-                    C_pca = 0.5 * (C_pca + C_pca.T)
-                    diag_p = np.maximum(np.diag(C_pca), 1e-12)
-                    inv_sd_p = 1.0 / np.sqrt(diag_p)
-                    R_pca = C_pca * np.outer(inv_sd_p, inv_sd_p)
-                    R_pca = np.clip(R_pca, -1.0, 1.0)
-                    np.fill_diagonal(R_pca, 1.0)
-                    t_eff_p = (wP * wP) / max(wP2, 1e-12)
-                    n_active_fac = int(np.count_nonzero(np.diag(A) > (1e-10 * max(sum_w, 1e-12))))
-                    U_raw, r_raw = _extract_poet_pca(
-                        R_pca, k_pca, t_eff_p, dof_used=n_active_fac + 2
-                    )
-                    pca_ramp = min(1.0, (s - pca_warmup + 1) / 42.0)
-                    U_corr_cur = U_raw * math.sqrt(pca_ramp)
-                    r_diag_cur = r_raw * pca_ramp
+        U2 = aS * U2 + u_s * u_s
+        wS = aS * wS + observed[s]
+        raw_d = U2 / np.maximum(wS, 1e-300)
+        n_obs += observed[s]
+        short = n_obs < min(cfg.beta_min_days, n_obs.max())
+        if short.any():
+            raw_d[short] = median(raw_d[~short])
+        d_slow[s] = d_s = np.maximum((1.0 - sh) * raw_d + sh * median(raw_d), cfg.variance_floor)
+        inv_d = 1.0 / d_s
 
-        # Update slow EWMA factor & specific accumulators
-        S2 = aF * S2 + np.outer(f_s, f_s)
-        mF = aF * mF + f_s
-        wF = aF * wF + 1.0
-        wF2 = (aF * aF) * wF2 + 1.0
+    u2 = residuals[:S] * residuals[:S]
+    f2 = factor_returns[:S] * factor_returns[:S]
+    for s in np.flatnonzero(~complete[1:S]) + 1:
+        # Volatility ratios average over all stocks: give a missing one the observed average
+        d_ref, seen = d_slow[max(s - 1, 1)], observed[s]
+        ratio = float(np.mean(u2[s, seen] / d_ref[seen])) if seen.any() else 1.0
+        u2[s, ~seen] = ratio * d_ref[~seen]
+    active = _diagonals(A) > (1e-10 * np.maximum(sum_w, 1e-12))[:, None]
 
-        if s >= 2 and cfg.estimation_error_debias:
-            # Exact regularized WLS sandwich covariance of f_s = A_reg^{-1} B_c' D^{-1} e_c
-            # is A_reg^{-1} A A_reg^{-1}. Restrict to active (non-warmup) columns so
-            # all-zero warmup features contribute 0.0 instead of blowing up via 1 / reg_eps.
-            active = np.diag(A) > (1e-10 * max(sum_w, 1e-12))
-            est_cov = np.zeros((M, M), dtype=np.float64)
-            if np.any(active):
-                idx = np.flatnonzero(active)
-                A_sub = A[np.ix_(idx, idx)]
-                A_reg_sub = A_reg[np.ix_(idx, idx)]
-                try:
-                    tmp = np.linalg.solve(A_reg_sub, A_sub)
-                    sub_cov = np.linalg.solve(A_reg_sub, tmp.T)
-                    est_cov[np.ix_(idx, idx)] = 0.5 * (sub_cov + sub_cov.T)
-                except np.linalg.LinAlgError:
-                    pass
-            E_noise = aF * E_noise + est_cov
-            wE = aF * wE + 1.0
+    # 2. Slow EWMA factor covariance and fast HAR variance-ratio predictors, stacked over days
+    ah = 2.0 ** (-1.0 / np.asarray(cfg.vol_fast_half_lives, dtype=np.float64))
+    n_h = ah.size
+    ones = np.ones(S, dtype=np.float64)
+    ones[0] = 0.0
+    wF = ewma_sums(ones, aF, 0.0)
+    wF2 = ewma_sums(ones, aF * aF, 0.0)
+    mass_fast = ewma_sums(ones[:, None], ah, 0.0)
+    noise_days = np.where(np.arange(S) >= 2, 1.0, 0.0)
+    wE = ewma_sums(noise_days, aF, 0.0)
+    mF = ewma_sums(factor_returns[:S], aF, 0.0)
 
-        U2 = aS * U2 + u2_s
-        wS = aS * wS + 1.0
-        raw_d = U2 / wS
-        sh = cfg.specific_shrinkage
-        d_slow = np.maximum((1.0 - sh) * raw_d + sh * float(np.median(raw_d)), cfg.variance_floor)
+    fv_slow = np.full((S, M), 1e-12, dtype=np.float64)
+    cx = np.zeros((S, n_h), dtype=np.float64)
+    fx = np.zeros((S, M, n_h), dtype=np.float64)
+    S2: np.ndarray | float = 0.0
+    E_noise: np.ndarray | float = 0.0
+    fast_u: np.ndarray | float = 0.0
+    fast_f: np.ndarray | float = 0.0
+    for lo in range(1, S, DAY_CHUNK):
+        days = np.arange(lo, min(lo + DAY_CHUNK, S))
+        f = factor_returns[days]
+        wF_c = wF[days, None, None]
 
         # Demeaned factor covariance with EWMA Bessel correction
-        mean_f = mF / wF
-        denom_bessel = wF - (wF2 / wF)
-        if s >= 3 and denom_bessel > 1e-9:
-            F_raw = (S2 - wF * np.outer(mean_f, mean_f)) / denom_bessel
-        else:
-            F_raw = S2 / wF
-        F_raw = 0.5 * (F_raw + F_raw.T)
-        fv_slow = np.maximum(np.diag(F_raw), 1e-12)
+        S2_c = ewma_sums(_outer(f, f), aF, S2)
+        S2 = S2_c[-1]
+        mean_f = mF[days] / wF[days, None]
+        bessel = wF[days] - (wF2[days] / wF[days])
+        F_raw = S2_c / wF_c
+        ok = (days >= 3) & (bessel > 1e-9)
+        demeaned = S2_c[ok] - wF_c[ok] * _outer(mean_f[ok], mean_f[ok])
+        F_raw[ok] = demeaned / bessel[ok, None, None]
+        F_raw = _symmetrized(F_raw)
+        fv_slow[days] = np.maximum(_diagonals(F_raw), 1e-12)
 
-        # Update fast HAR trackers and store predictors indexed at source day s
-        fast_u = ah[:, None] * fast_u + u2_s[None, :]
-        fast_f = ah[:, None] * fast_f + f2_s[None, :]
-        mass_fast = ah * mass_fast + 1.0
-
-        common_ratios = np.mean((fast_u / mass_fast[:, None]) / d_slow[None, :], axis=1)
-        cx[s] = np.log(np.clip(common_ratios, 0.25, 4.0))
-        fac_ratios = (fast_f / mass_fast[:, None]) / fv_slow[None, :]
-        fx[s] = np.log(np.clip(fac_ratios, 0.25, 4.0)).T
+        # HAR predictors: fast EWMA variances relative to the slow ones
+        fast_u_c = ewma_sums(u2[days][:, None, :], ah[:, None], fast_u)
+        fast_f_c = ewma_sums(f2[days][:, None, :], ah[:, None], fast_f)
+        fast_u, fast_f = fast_u_c[-1], fast_f_c[-1]
+        mass = mass_fast[days][:, :, None]
+        common_ratios = np.mean((fast_u_c / mass) / d_slow[days][:, None, :], axis=2)
+        cx[days] = np.log(np.clip(common_ratios, 0.25, 4.0))
+        fac_ratios = (fast_f_c / mass) / fv_slow[days][:, None, :]
+        fx[days] = np.log(np.clip(fac_ratios, 0.25, 4.0)).transpose(0, 2, 1)
 
         # Estimation-error debiasing on raw factor covariance BEFORE correlation shrinkage
-        if cfg.estimation_error_debias and wE > 0.0 and s >= 5:
-            E_bar = E_noise / wE
-            F_debiased = 0.5 * ((F_raw - E_bar) + (F_raw - E_bar).T)
-            # Project gently onto PSD cone while preserving minimum variance floor
-            ev_s, Q_s = np.linalg.eigh(F_debiased)
-            ev_raw = np.linalg.eigvalsh(F_raw)
-            floor_ev = 0.10 * np.maximum(ev_raw, 0.0)
-            F_clean = (Q_s * np.maximum(ev_s, floor_ev)) @ Q_s.T
-            F_clean = 0.5 * (F_clean + F_clean.T)
-        else:
-            F_clean = F_raw
+        F_clean = F_raw
+        if cfg.estimation_error_debias:
+            A_reg = A[days] + ridge[days, None, None] * eye_M
+            est_cov = _factor_return_noise(A[days], A_reg, active[days])
+            est_cov[days < 2] = 0.0
+            E_c = ewma_sums(est_cov, aF, E_noise)
+            E_noise = E_c[-1]
+            late = days >= 5
+            if late.any():
+                F_l = F_raw[late]
+                F_debiased = _symmetrized(F_l - E_c[late] / wE[days][late, None, None])
+                # Project gently onto PSD cone while preserving minimum variance floor
+                ev, Q = np.linalg.eigh(F_debiased)
+                ev = np.maximum(ev, 0.10 * np.maximum(np.linalg.eigvalsh(F_l), 0.0))
+                F_clean = F_raw.copy()
+                F_clean[late] = _symmetrized((Q * ev[:, None, :]) @ Q.transpose(0, 2, 1))
 
         # Factor covariance correlation shrinkage (OAS / Ledoit-Wolf)
-        t_eff_f = (wF * wF) / max(wF2, 1e-12)
-        F_final, delta = _oas_correlation_shrinkage(F_clean, t_eff_f, cfg)
-        shrinkage_intensity[t] = delta
+        t_eff = (wF[days] * wF[days]) / np.maximum(wF2[days], 1e-12)
+        F_final, shrinkage_intensity[days + 1] = _oas_correlation_shrinkage(F_clean, t_eff, cfg)
+        factor_cov_roots[days + 1] = _psd_square_root(F_final, scale=cfg.factor_risk_scale)
 
-        # Symmetric causal QLIKE HAR conditional volatility scaling (all daily observations)
-        m_spec = 1.0
-        m_fac = np.ones(M, dtype=np.float64)
-        if cfg.conditional_vol_scaling and s >= vol_warmup + 21:
-            if (not has_qlike_fit) or ((s - (vol_warmup + 21)) % cfg.vol_refit_step == 0):
-                lo_idx = max(vol_warmup, t - cfg.vol_refit_window)
-                # Label at date d uses predictor at date d - 1; max(d) = s = t - 1
-                dates = np.arange(lo_idx, t)
-                if dates.size >= 21:
-                    w_qlike_c = _fit_qlike_har(
-                        cx[dates - 1],
-                        cy[dates],
-                        ridge=cfg.vol_qlike_ridge,
-                    )
-                    w_qlike_f = _fit_qlike_har(
-                        fx[dates - 1].reshape(-1, n_h),
-                        fy[dates].ravel(),
-                        ridge=cfg.vol_qlike_ridge,
-                    )
-                    has_qlike_fit = True
-            if has_qlike_fit:
-                # Smooth ramp over first 63 days after fit begins to avoid step jumps
-                ramp = min(1.0, (s - (vol_warmup + 21) + 1) / 63.0)
-                pred_c = _predict_qlike(w_qlike_c, cx[s], cfg.vol_scale_min, cfg.vol_scale_max)
-                raw_c = float(pred_c)
-                raw_f = _predict_qlike(w_qlike_f, fx[s], cfg.vol_scale_min, cfg.vol_scale_max)
-                m_spec = 1.0 + ramp * (raw_c - 1.0)
-                m_fac = 1.0 + ramp * (raw_f - 1.0)
+    # 3. Symmetric causal QLIKE HAR conditional volatility scaling. The matured variance-ratio
+    #    label of day s is measured against the slow variances known before s (strict causality).
+    if cfg.conditional_vol_scaling:
+        cy = np.ones(S, dtype=np.float64)
+        fy = np.ones((S, M), dtype=np.float64)
+        cy[2:] = np.mean(u2[2:] / d_slow[1:-1], axis=1)
+        fy[2:] = f2[2:] / fv_slow[1:-1]
+        scale_c, scale_f = _conditional_vol_scales(cx, cy, fx, fy, cfg)
+        vol_scale_common[1:] = scale_c
+        vol_scale_factor[1:] = scale_f
 
-        vol_scale_common[t] = m_spec
-        vol_scale_factor[t] = m_fac
+    # Congruence scaling preserves factor correlations while adjusting marginal variances
+    factor_cov_roots[2:] *= np.sqrt(vol_scale_factor[2:])[:, :, None]
+    specific_var[2:] = np.maximum(vol_scale_common[2:, None] * d_slow[1:], cfg.variance_floor)
 
-        # Congruence scaling preserves factor correlations while adjusting marginal variances
-        L_base = _psd_square_root(F_final, scale=cfg.factor_risk_scale)
-        factor_cov_roots[t] = np.sqrt(m_fac)[:, None] * L_base
-        spec_total = np.maximum(m_spec * d_slow, cfg.variance_floor)
-        if use_pca and pca_factors is not None:
-            pca_factors[t] = np.sqrt(spec_total)[:, None] * U_corr_cur
-            specific_var[t] = np.maximum(spec_total * (1.0 - r_diag_cur), cfg.variance_floor)
-        else:
-            specific_var[t] = spec_total
+    # 4. Causal residual PCA / POET factors (strictly zero-cost when latent_pca_factors == 0)
+    if k_pca > 0 and pca_factors is not None:
+        z_u = np.zeros((S, N), dtype=np.float64)
+        z_u[2:] = np.clip(residuals[2:S] / np.sqrt(d_slow[1:-1]), -6.0, 6.0)
+        roots, shares = _latent_pca_paths(z_u, active.sum(axis=1) + 2, k_pca, cfg)
+        pca_factors[2:] = np.sqrt(specific_var[2:])[:, :, None] * roots[1:]
+        specific_var[2:] = np.maximum(specific_var[2:] * (1.0 - shares[1:]), cfg.variance_floor)
 
     return RiskSeries(
         factor_cov_roots=factor_cov_roots,
@@ -510,5 +580,6 @@ def run_risk_model(
         vol_scale_common=vol_scale_common,
         vol_scale_factor=vol_scale_factor,
         shrinkage_intensity=shrinkage_intensity,
+        market_var=_market_variance(market, cfg.factor_half_life),
         pca_factors=pca_factors,
     )

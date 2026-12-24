@@ -48,7 +48,7 @@ def _runs(panel: str, policy: str, cost: str) -> dict:
     return core[policy] if policy in core else V3["readme_overlay"][panel]["runs"][cost][policy]
 
 
-KF49_TABLE = _table("### 1. Survivorship-Free", "### 2. Liquid US")
+KF49_TABLE = _table("### 1. Survivorship-Free", "**When the performance was earned**")
 US_TABLE = _table("### 2. Liquid US", "### 3. Multi-Regime")
 
 
@@ -108,6 +108,53 @@ def test_headline_claims_match_results() -> None:
     assert alpha and drawdown
     assert _agrees(alpha.group(1), kf49["premia_v2_full"]["all"]["ff_alpha_ann_pct"])
     assert _agrees(drawdown.group(1), kf49["legacy_n0"]["oos"]["max_drawdown_pct"])
+
+
+def test_readme_period_table_matches_the_published_equity_curves() -> None:
+    """The headline is an average over 50 years, so the README must show when it was earned."""
+    curve = SUMMARY["results"]["kf49"]["monthly_equity_1x"]
+    end = np.array(curve["dates"][1:])
+    section = README[README.index("**When the performance was earned**") :]
+    lines = [line.strip("|").split("|") for line in section.splitlines() if line.startswith("|")]
+    periods = [cell.strip().split("–") for cell in lines[0][1:]]
+    assert len(periods) == 7
+    for cells in lines[2:5]:
+        equity = np.array(curve["series"][cells[0].strip(" `")])
+        steps = equity[1:] / equity[:-1] - 1.0
+        for (first, last), cell in zip(periods, cells[1:], strict=True):
+            x = steps[(end >= f"{first}-01-01") & (end <= f"{last}-12-31")]
+            sharpe = float(x.mean() / x.std(ddof=1) * np.sqrt(6.0))
+            assert abs(float(cell) - sharpe) < 0.011, (cells[0], first, sharpe)
+
+    growth = np.log(np.array(curve["series"]["premia_v2_full"]))
+    early = growth[np.searchsorted(curve["dates"], "1995-12-31", side="right") - 1] / growth[-1]
+    dev = SUMMARY["results"]["kf49"]["runs"]["1x"]["premia_v2_full"]["dev"]
+    assert f"breaks even at `{dev['breakeven_cost_mult_static']:.1f}x`" in README
+    assert SUMMARY["results"]["kf49"]["cost_bps_stats"]["median"] * 7 < 50.0  # below 0.50%
+    claim = re.search(r"`(\d+)%` of the log growth came in `1975–1995`", README)
+    assert claim and abs(float(claim.group(1)) - 100.0 * early) < 0.6
+
+
+def test_readme_comparisons_with_legacy_match_results() -> None:
+    """Fees per unit of exposure and full-sample cost stress, next to the favourable OOS ones."""
+    us = SUMMARY["results"]["us_equities"]["runs"]
+    full = [
+        "/".join(f"{us[c][p]['all']['net_sharpe']:+.3f}" for c in ("1x", "2x", "3x"))
+        for p in ("legacy_n0", "premia_v2_full")
+    ]
+    text = README.replace(" / ", "/")
+    assert f"`{full[0]}` at 1x/2x/3x vs `{full[1]}`" in text
+
+    def fee_ratio(old: tuple[float, float], new: tuple[float, float]) -> float:
+        return (old[0] / old[1]) / (new[0] / new[1])
+
+    oos = [us["1x"][p]["oos"] for p in ("legacy_n0", "premia_v2_full")]
+    ratio = fee_ratio(*[(m["ann_cost_bps"], m["mean_gross_exposure"]) for m in oos])
+    assert f"`{ratio:.1f}x` per unit of gross exposure" in README
+    null = SUMMARY["results"]["synthetic"]["scenarios"]["pure_null"]["policies"]
+    rows = [null[p] for p in ("legacy_n0", "premia_v2_full")]
+    pairs = [(m["ann_cost_bps_mean"], m["mean_gross_exposure_mean"]) for m in rows]
+    assert f"`{fee_ratio(*pairs):.0f}x` less per unit of gross exposure" in README
 
 
 def test_solver_reliability_claims_match_results() -> None:

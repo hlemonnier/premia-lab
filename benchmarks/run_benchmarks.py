@@ -32,6 +32,7 @@ from benchmarks.baselines import (  # noqa: E402
 )
 from benchmarks.data_loader import (  # noqa: E402
     MarketPanel,
+    describe_provenance,
     load_kf49_panel,
     load_us_equities_panel,
     panel_data_record,
@@ -48,6 +49,7 @@ from benchmarks.synthetic import (  # noqa: E402
     generate_legacy_toy_panel,
     generate_synthetic_scenario,
 )
+from premia_lab import PremiaPolicy, make_preset  # noqa: E402
 from premia_lab.backtest import run_backtest, slice_result  # noqa: E402
 from premia_lab.metrics import paired_sharpe_bootstrap, summarize_backtest  # noqa: E402
 
@@ -63,33 +65,31 @@ def _policy_factories(
     }
     if include_legacy:
         try:
-            _ = make_legacy_n0_baseline()
-            factories["legacy_n0"] = make_legacy_n0_baseline
-        except ImportError:
-            pass
+            make_legacy_n0_baseline()
+        except ImportError as exc:
+            raise SystemExit(
+                f"legacy_n0 is unavailable ({exc}). Install the 'legacy' extra, or pass "
+                "--no-legacy to leave it out of the results."
+            ) from exc
+        factories["legacy_n0"] = make_legacy_n0_baseline
 
     if include_v2:
-        try:
-            from premia_lab import PremiaPolicy, make_preset
-
-            v2_presets = (
-                "baseline_ols",
-                "premia_v2_base",
-                "premia_v2_eb",
-                "premia_v2_full",
-                "premia_v2_with_residuals",
-                "premia_v2_quadratic",
-            )
-            for preset_name in v2_presets:
-                factories[preset_name] = lambda p=preset_name: PremiaPolicy.from_preset(p)
-            factories["premia_v2_no_condvol"] = lambda: PremiaPolicy(
-                make_preset("premia_v2_full", conditional_vol_scaling=False)
-            )
-            factories["premia_v2_no_beta_shrink"] = lambda: PremiaPolicy(
-                make_preset("premia_v2_full", beta_shrinkage=False)
-            )
-        except Exception:
-            pass
+        v2_presets = (
+            "baseline_ols",
+            "premia_v2_base",
+            "premia_v2_eb",
+            "premia_v2_full",
+            "premia_v2_with_residuals",
+            "premia_v2_quadratic",
+        )
+        for preset_name in v2_presets:
+            factories[preset_name] = lambda p=preset_name: PremiaPolicy.from_preset(p)
+        factories["premia_v2_no_condvol"] = lambda: PremiaPolicy(
+            make_preset("premia_v2_full", conditional_vol_scaling=False)
+        )
+        factories["premia_v2_no_beta_shrink"] = lambda: PremiaPolicy(
+            make_preset("premia_v2_full", beta_shrinkage=False)
+        )
     return factories
 
 
@@ -718,6 +718,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             include_legacy=not args.no_legacy,
         )
         report["results"]["us_equities"] = eq_res
+        print(describe_provenance(eq_panel, eq_res["data"]))
         for sp in ("dev", "val", "dev_val", "oos"):
             if any(sp in v for v in eq_res["runs"].get("1x", {}).values()):
                 print(_fmt_real_table(eq_res, sp, "1x"))
@@ -738,6 +739,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             include_legacy=not args.no_legacy,
         )
         report["results"]["kf49"] = kf_res
+        print(describe_provenance(kf_panel, kf_res["data"]))
         for sp in ("dev", "val", "dev_val", "oos"):
             if any(sp in v for v in kf_res["runs"].get("1x", {}).values()):
                 print(_fmt_real_table(kf_res, sp, "1x"))

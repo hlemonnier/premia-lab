@@ -18,7 +18,7 @@
 
 Premia Lab studies how much net, market-neutral risk-adjusted performance a modest cross-sectional characteristic signal can earn when paired with disciplined statistical shrinkage, conditional risk modeling, and exact transaction-cost optimization.
 
-Every component is strictly causal (row $t$ uses data strictly $< t$), verified by bit-exact future-mutation and prefix-truncation tests, and evaluated on **reproducible public market panels** with strict chronological **Dev / Val / Locked OOS** splits alongside a **multi-regime synthetic stress suite**.
+Forecasts and weights are strictly causal: row $t$ uses only data before day $t$, and trading costs, ADV and volatility use data up to the close they apply to. Bit-exact future-mutation and prefix-truncation tests verify this. The policies are evaluated on **reproducible public market panels** with strict chronological **Dev / Val / Locked OOS** splits alongside a **multi-regime synthetic stress suite**.
 
 ```mermaid
 flowchart LR
@@ -35,10 +35,10 @@ flowchart LR
 
 ### Headline Findings (v0.2 Core & v0.3 Extensions)
 
-* **50-Year Survivorship-Free Ken French 49 Industries (`1975–2025`, 12,857 scored days):** Full-sample Net Sharpe **`+1.028`** (Lo $t = +5.56$, Deflated SR = `1.000` at $N_{\text{trials}} = 14$, **FF5+Mom $\alpha = +1.29\%$/yr, NW $t = +5.08$**), MaxDD `-6.41%`, realized $\beta = 0.000$, crisis $\beta = +0.005$, and breakeven cost `4.28x`. Beats legacy v1 `legacy_n0` (`+0.349` SR) by **`+0.679`** (`95% CI [+0.342, +1.044], p < 0.001`). During the post-2015 return-only alpha drought (`2016–2025` Locked OOS), Empirical Bayes + GP attenuation causally cut gross leverage to `0.15x` and fee burn to `3.2 bps/yr` (near-zero `+0.057` SR, `-1.11%` MaxDD vs `legacy_n0`'s `-0.383` SR / `-5.89%` MaxDD), and earned **`+0.433 / +0.427`** under 2x/3x fee stress.
-* **16-Year Liquid US Large-Cap Equities (`2010–2025`, 180 stocks across 11 sectors; survivorship disclosed):** Monotonic Locked OOS (`2022–2025`) ablation progression from `baseline_ols` (`-0.297`) → `v2_base` (`+0.340`) → `v2_eb` (`+0.425`) → **`premia_v2_full` (`+0.523` Net SR)** with **zero beta** ($\beta = -0.003$, crisis $\beta = -0.020$), `-1.35%` MaxDD, `12.2 bps/yr` fees (`6.5x` lower than `legacy_n0`), and outright outperformance over `legacy_n0` at 2x (`+0.404` vs `+0.347`) and 3x (`+0.335` vs `+0.211`) costs.
-* **Multi-Regime Synthetic Stress Suite & Null Control:** On `pure_null` (zero true alpha), Empirical Bayes + GP calibration cuts annual fee burn **57x** (`133.0 → 2.3 bps/yr`, MaxDD `-10.3% → -1.5%`). Under `crisis_high_cost` (3x costs + 3x vol crashes), Net Sharpe rises from `+0.694` (`legacy_n0`) to **`+2.249`** (`premia_v2_full`).
-* **Institutional AUM Capacity & Market Impact (v0.3, `180 US Equities`, `$0..$1B`, Almgren–Chriss $Y = 0.5$):** Adding exact closed-form 3/2-power Almgren–Chriss impact and a `2%` ADV trade cap (`premia_v3_impact_aware`) slashes `$1B` impact **4.4x** (`134.5 → 30.9 bps/yr`), lifts 50%-Sharpe capacity $A_{50\%}$ from **`$243M` to `>$1B`**, and increases peak annual net dollar P&L **5.24x** over impact-naive v2 (`$9.80M/yr` vs `$1.87M/yr`) and **2.27x** over `legacy_n0` (`$4.31M/yr`). On `$1B` Locked OOS (`2022–2025`), exact multi-period `gp_riccati` leads (`+0.460` SR, `$4.22M/yr`, `1.29%` max ADV), while hybrid residual PCA (`k = 5`) tightens US-equity ex-ante `vol_ratio` from `1.057 → 1.018` and `1%` VaR exceedance from `1.57% → 1.17%`.
+* **50-Year Survivorship-Free Ken French 49 Industries (`1975–2025`, 12,857 scored days):** Full-sample Net Sharpe **`+1.028`** (Lo $t = +5.56$, Deflated SR = `1.000` at $N_{\text{trials}} = 14$, **FF5+Mom $\alpha = +1.29\%$/yr, NW $t = +5.08$**), MaxDD `-6.41%`, realized $\beta = 0.000$, crisis $\beta = +0.005$, and breakeven cost `4.28x`. Beats legacy v1 `legacy_n0` (`+0.349` SR) by **`+0.679`** (`95% CI [+0.342, +1.044], p < 0.001`). **Almost all of it was earned before 1996:** `96%` of the log growth came in `1975–1995`, and the Sharpe ratio of the 30 years since is about `+0.14`. The Locked OOS (`2016–2025`) shows no measurable alpha (`+0.057` SR, Lo $t = +0.18$, DSR `0.059`, FF5+Mom alpha `-0.02%`/yr at $t = -0.12$). What Empirical Bayes + GP attenuation did there is limit the damage: they cut gross leverage to `0.15x` and fees to `3.2 bps/yr`, for a `-1.11%` MaxDD vs `legacy_n0`'s `-0.383` SR / `-5.89%` MaxDD. Doubling and tripling costs lowers the 50-year SR to `+0.714` and `+0.495`.
+* **16-Year Liquid US Large-Cap Equities (`2010–2025`, 180 stocks across 11 sectors; survivorship disclosed):** Monotonic Locked OOS (`2022–2025`) ablation progression from `baseline_ols` (`-0.297`) → `v2_base` (`+0.340`) → `v2_eb` (`+0.425`) → **`premia_v2_full` (`+0.523` Net SR)** with **zero beta** ($\beta = -0.003$, crisis $\beta = -0.020$), `-1.35%` MaxDD, and `12.2 bps/yr` fees (`6.5x` lower than `legacy_n0`, or `3.1x` per unit of gross exposure). Over the full 16 years `legacy_n0` scores higher at every cost level (`+0.919 / +0.685 / +0.536` at 1x/2x/3x vs `+0.621 / +0.482 / +0.480`), with a small market exposure. `premia_v2_full` is ahead only in the 4-year OOS at 2x (`+0.404` vs `+0.347`) and 3x (`+0.335` vs `+0.211`), gaps too small to tell from noise.
+* **Multi-Regime Synthetic Stress Suite & Null Control:** On `pure_null` (zero true alpha), Empirical Bayes + GP calibration cuts annual fees from `133.0` to `2.3 bps/yr` (MaxDD `-10.3% → -1.5%`), because the book is `3.4x` smaller and pays `17x` less per unit of gross exposure. Under `crisis_high_cost` (3x costs + 3x vol crashes), Net Sharpe rises from `+0.694` (`legacy_n0`) to **`+2.249`** (`premia_v2_full`).
+* **Institutional AUM Capacity & Market Impact (v0.3, `180 US Equities`, `$0..$1B`, Almgren–Chriss $Y = 0.5$):** Adding exact closed-form 3/2-power Almgren–Chriss impact and a `2%` ADV trade cap (`premia_v3_impact_aware`) slashes `$1B` impact **4.4x** (`134.5 → 30.9 bps/yr`), lifts 50%-Sharpe capacity $A_{50\%}$ from **`$243M` to `>$1B`**, and increases peak annual net dollar P&L **5.24x** over impact-naive v2 (`$9.80M/yr` vs `$1.87M/yr`) and **2.27x** over `legacy_n0` (`$4.31M/yr`). These are full-sample figures. In Locked OOS, where v2 already trades little, the gain over v2 at `$1B` is `1.09x` (`$3.66M/yr` vs `$3.35M/yr`), and `$1B` is the edge of the tested grid. On `$1B` Locked OOS (`2022–2025`), exact multi-period `gp_riccati` leads (`+0.460` SR, `$4.22M/yr`, `1.29%` max ADV), while hybrid residual PCA (`k = 5`) tightens US-equity ex-ante `vol_ratio` from `1.057 → 1.018` and `1%` VaR exceedance from `1.57% → 1.17%` over the full sample.
 * **Convex Solver Reliability:** **`0` fallbacks in `407,088` v0.2 daily solves** at 1x cost across all eight presets and none in `144,828` v0.3 capacity solves (`1.0–2.5 ms/day` on the v0.2 real panels).
 
 ---
@@ -49,10 +49,13 @@ All tables below come from [`results/benchmark_summary.json`](results/benchmark_
 
 * **Input data:** retrieved 2026-12-23 (UTC). Content SHA-256 starts `192a79cfd048` for KF49 and `8434468f90fa` for US equities; the full hashes are in both results files. Ken French and Yahoo revise history, so a later download gives different numbers. Such a revision, with the model code held fixed, moved KF49 `premia_v2_full` from the `-0.082` Locked OOS SR and `-5.48%` MaxDD published earlier to the `+0.057` and `-6.41%` below.
 * **Deflated Sharpe Ratios (DSR):** v0.2 rows use $N_{\text{trials}} = 14$ ($10$ ablation/baseline runs + $4$ Garleanu-Pedersen calibration checks conducted strictly on Dev+Val). `v0.3 ext.` rows use $N_{\text{trials}} = 19$, which adds the $5$ v0.3 specifications, so compare DSRs within each group only.
+* **`equal_weight`** is a buy-and-hold reference. Its Sharpe ratio uses raw returns, without subtracting the cash rate, so it is not directly comparable with the market-neutral rows.
 
 ### 1. Survivorship-Free Ken French 49 Industries (`1975–2025`, 12,857 scored days)
 
 Zero survivorship bias (value-weighted CRSP portfolios including all delistings), 13 strictly causal return-based characteristics, median one-way cost `6.82 bps` (`5.67–10.0 bps`). Splits: **Dev** `1975–2005` (7,827d), **Val** `2006–2015` (2,517d), **Locked OOS** `2016–2025` (2,513d).
+
+*Cost caveat: the cost model has no calendar effect, so it charges 1975 like 2025. [Jones (2002)](https://business.columbia.edu/faculty/research/century-stock-market-liquidity-and-trading-costs) estimates one-way costs of US stocks at `0.84%` on average over 1925–2000, falling below `0.50%` only from 1991. That is over `7x` the median charged here, while the Dev profit of `premia_v2_full` breaks even at `4.4x` on a fixed trading path. The net results of the early decades are therefore optimistic.*
 
 ![Ken French 49 Industries Cumulative Equity and Component Ablation](docs/figures/kf49_equity_and_ablation.png)
 
@@ -74,6 +77,14 @@ Zero survivorship bias (value-weighted CRSP portfolios including all delistings)
 | `gp_riccati` *(v0.3 ext.)* | +1.260 | +0.137 | +1.083 | +0.130 | +0.970 | +5.31 | 1.000 | +1.55 (+4.81) | -6.51 | -0.001 / +0.004 | 81.6 | -0.023 / -0.163 |
 
 *Note: At `AUM = $0`, `premia_v3_impact_aware` is mathematically identical to `premia_v2_full` because Almgren–Chriss impact scales with $\sqrt{A/\text{ADV}}$; see the `$0..$1B` AUM Capacity study below where `premia_v3_impact_aware` and `gp_riccati` dominate. Rows tagged `v0.3 ext.` were evaluated post-v0.2 OOS unlock with zero alpha retuning.*
+
+**When the performance was earned** (net SR at 1x cost by period, from the published equity curves in two-month steps, so it differs slightly from the daily SR above):
+
+| Policy | 1975–1985 | 1986–1995 | 1996–2005 | 2006–2015 | 2016–2025 | 1975–1995 | 1996–2025 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `premia_v2_full` | +1.08 | +1.00 | +0.23 | +0.09 | +0.05 | +0.99 | +0.14 |
+| `legacy_n0` | +0.49 | +0.57 | +0.35 | -0.18 | -0.44 | +0.51 | -0.05 |
+| `rank_ls` | +0.97 | +0.35 | -0.00 | +0.17 | +0.34 | +0.69 | +0.16 |
 
 > **Paired circular block-bootstrap (`premia_v2_full`, 1x cost):**
 > vs `legacy_n0` — 50y **`+0.679 [+0.342, +1.044], p < 0.001`** | Dev+Val `+0.681 [+0.283, +1.074], p = 0.001` | OOS `+0.440 [-0.325, +1.159], p = 0.265`.
@@ -108,13 +119,13 @@ Zero survivorship bias (value-weighted CRSP portfolios including all delistings)
 
 *Note: At `AUM = $0`, `premia_v3_impact_aware` is mathematically identical to `premia_v2_full` because Almgren–Chriss impact scales with $\sqrt{A/\text{ADV}}$; see the `$0..$1B` AUM Capacity study below where `premia_v3_impact_aware` and `gp_riccati` dominate. Rows tagged `v0.3 ext.` were evaluated post-v0.2 OOS unlock with zero alpha retuning.*
 
-> **Honest OOS diagnosis:** On 1x US Equities OOS, `legacy_n0` (`+0.576`) benefited from a hardcoded $+5\%$ market sleeve (`OOS β = +0.081` during a bull market), whereas `premia_v2_full` achieved `+0.523` at **zero beta** (`-0.003`), higher FF6 $\alpha$ $t$-stat (`+0.92` vs `+0.90`), `6.5x` lower fee burn (`12.2` vs `79.1 bps/yr`), and beat `legacy_n0` at 2x/3x costs (`+0.404 / +0.335` vs `+0.347 / +0.211`). Paired bootstrap on 1x OOS vs `legacy_n0` is `-0.053 [-1.263, +1.045], p = 0.937` (statistically indistinguishable on 4 years of daily returns). `premia_v2_quadratic` stayed disabled by default because it degraded 40-year KF49 Dev+Val (`+0.355` vs `+1.155`). `premia_v2_no_beta_shrink` also beat the frozen default on this split (`+0.643`), after trailing it on KF49 Dev+Val (`+1.119` vs `+1.155`).
+> **Honest OOS diagnosis:** On 1x US Equities OOS, `legacy_n0` (`+0.576`) benefited from a hardcoded $+5\%$ market sleeve (`OOS β = +0.081` during a bull market), whereas `premia_v2_full` achieved `+0.523` at **zero beta** (`-0.003`), higher FF6 $\alpha$ $t$-stat (`+0.92` vs `+0.90`), and `6.5x` lower fees (`12.2` vs `79.1 bps/yr`). It was ahead of `legacy_n0` at 2x/3x costs on these four years (`+0.404 / +0.335` vs `+0.347 / +0.211`), but behind over the full 16 years at every cost level. Paired bootstrap on 1x OOS vs `legacy_n0` is `-0.053 [-1.263, +1.045], p = 0.937` (statistically indistinguishable on 4 years of daily returns). `premia_v2_quadratic` stayed disabled by default because it degraded 40-year KF49 Dev+Val (`+0.355` vs `+1.155`). `premia_v2_no_beta_shrink` also beat the frozen default on this split (`+0.643`), after trailing it on KF49 Dev+Val (`+1.119` vs `+1.155`).
 
 ---
 
 ### 3. Multi-Regime Synthetic Stress Suite & 20-Seed Toy Baseline
 
-5 controlled scenarios (`2,520d × 100 stocks`, 3 seeds each) with correlated multi-horizon features, heterogeneous betas $[0.4, 2.0]$, 8 latent risk factors, GARCH(1,1) volatility clustering, Student-$t(5)$ tails, and liquidity-linked costs—plus 20 seeds of the original toy DGP (`800d × 64 stocks`).
+5 controlled scenarios (`2,520d × 100 stocks`, 3 seeds each) with correlated multi-horizon features, heterogeneous betas $[0.4, 2.0]$, 8 latent risk factors, GARCH(1,1) volatility clustering, Student-$t(5)$ tails, and liquidity-linked costs—plus 20 seeds of the original toy DGP (`800d × 64 stocks`). `±` is the standard deviation across those seeds: it describes the spread of a few draws and is not a confidence interval.
 
 ![Multi-Regime Synthetic Stress Suite and Pure-Null Fee Control](docs/figures/synthetic_stress_suite.png)
 
@@ -123,7 +134,7 @@ Zero survivorship bias (value-weighted CRSP portfolios including all delistings)
 | `stationary_linear_factor` | 3.55 | +1.723 (197bp / +0.044) | +1.962 (127bp) | +2.237 (320bp) | **+2.358 ± 0.26** (130bp / -0.004 / -3.01%) | +2.338 ± 0.27 (135.6bp / -0.004 / -3.23%) | +2.379 ± 0.32 (159.2bp / -0.003 / -3.82%) |
 | `regime_flip` | 2.24 | +0.273 (143bp / +0.045) | +0.788 (130bp) | +0.717 (167bp) | **+0.992 ± 0.20** (39.6bp / -0.002 / -2.67%) | +0.972 ± 0.20 (41.3bp / -0.002 / -2.71%) | +0.876 ± 0.23 (64.1bp / -0.002 / -3.48%) |
 | `nonlinear_residual_ar` | 9.51 | +2.139 (187bp / +0.045) | +1.293 (129bp) | +1.371 (245bp) | +1.511 ± 0.31 (65bp; `+quadratic`: **+2.464**) | +1.502 ± 0.33 (68.1bp / -0.002 / -2.80%) | +1.496 ± 0.34 (105.3bp / -0.002 / -3.01%) |
-| `pure_null` (zero signal) | 0.00 | -0.618 (**133bp** / +0.046) | -0.087 (143bp) | -0.457 (130bp) | **-0.235 (2.3bp / +0.000 / -1.50% — 57x less fee!)** | -0.175 ± 0.21 (2.4bp / +0.000 / -1.39%) | -0.662 ± 0.17 (19.8bp / +0.000 / -3.47%) |
+| `pure_null` (zero signal) | 0.00 | -0.618 (**133bp** / +0.046) | -0.087 (143bp) | -0.457 (130bp) | **-0.235 (2.3bp / +0.000 / -1.50%)** | -0.175 ± 0.21 (2.4bp / +0.000 / -1.39%) | -0.662 ± 0.17 (19.8bp / +0.000 / -3.47%) |
 | `crisis_high_cost` (3x) | 3.20 | +0.694 (372bp / +0.043) | +1.349 (379bp) | +1.622 (509bp) | **+2.249 ± 0.21** (102bp / -0.001 / -4.21%) | +2.189 ± 0.24 (104.4bp / -0.000 / -4.85%) | +2.116 ± 0.20 (323.8bp / -0.001 / -5.99%) |
 | Legacy Toy (`20 seeds, 800×64`) | — | +0.664 ± 0.67 (75% pos, 136bp) | +1.362 ± 0.64 (95% pos) | +1.290 ± 0.57 (100% pos) | **+0.992 ± 0.70** (100% pos [20/20], 38.6bp) | +0.992 ± 0.70 (100% pos [20/20], 38.6bp) | +0.975 ± 0.69 (95% pos [19/20], 51.6bp) |
 
@@ -155,11 +166,11 @@ Causal 21-day dollar ADV across the 180-stock universe has median `$271.2M/d` (`
 
 | Study / Panel | Comparison (`aum = 0`) | Baseline (`k = 0` / Myopic QP) | v0.3 Extension (`k = 5` PCA / GP Riccati) | Honest Takeaway |
 |---|---|---|---|---|
-| **Hybrid PCA** — US Eq (`16y` / `OOS`) | Ex-ante `vol_ratio` & `VaR 1%` | `1.057` (`1.57%`) / `1.039` (`1.80%`) | **`1.018` (`1.17%`) / `1.008` (`1.60%`)** | Monotonic risk calibration win (`QLIKE -13.391 → -13.438`); full SR flat (`+0.621 → +0.591`, $p = 0.69$), OOS softens (`+0.523 → +0.262`, $p = 0.08$) as neutralizing latent clusters trims sector tilts. |
+| **Hybrid PCA** — US Eq (`16y` / `OOS`) | Ex-ante `vol_ratio` & `VaR 1%` | `1.057` (`1.57%`) / `1.039` (`1.80%`) | **`1.018` (`1.17%`) / `1.008` (`1.60%`)** | Better calibrated over the full sample (`QLIKE -13.391 → -13.438`), but not OOS (`-15.017 → -14.950`); full SR flat (`+0.621 → +0.591`, $p = 0.69$), OOS softens (`+0.523 → +0.262`, $p = 0.08$) as neutralizing latent clusters trims sector tilts. |
 | **Hybrid PCA** — KF49 (`50y`) | MP + Tracy–Widom noise guard | SR `+1.028`, `vol_ratio = 1.011` | SR `+1.037`, `vol_ratio = 1.012` | MP+TW rejects spurious eigenvalues on industry portfolios (`k=3` and `k=5` identical). |
 | **Hybrid PCA** — Fresh Synth (`100..104`) | Planted 8-sector clusters | `stat` `+2.271`, `crisis` `+2.079`, `null` `2.7bp` | **`stat` `+2.385`, `crisis` `+2.121`, `null` `2.8bp`** | Recovers true latent sectors (MaxDD `-3.44% → -3.06%`) without inflating null turnover. |
-| **GP Riccati** — US Eq (`1x / 2x / 3x`) | Net SR (Gross SR @ 1x) | `+0.621 / +0.482 / +0.480` (`+0.886`) | `+0.586 / +0.376 / +0.203` (**`+0.896`**) | GP beats QP on Gross SR (OOS `+0.710` vs `+0.652`, MaxDD `-3.39%` vs `-5.10%`) and runs 2.0x–4.0x faster on KF49, but lacks an L1 no-trade deadband under 2x/3x proportional spreads and `pure_null` (`14.5bp` vs `2.7bp`). |
-| **GP Riccati** — KF49 (`1x / 2x / 3x`) | Net SR (OOS 1x) | `+1.028 / +0.714 / +0.495` (`+0.057`) | `+0.970 / +0.615 / +0.340` (**`+0.130`**) | Combined with capacity results: use L1 deadband + exact 3/2-power AC (`premia_v3_impact_aware`) to capture both spread suppression and institutional `$1B` capacity. |
+| **GP Riccati** — US Eq (`1x / 2x / 3x`) | Net SR (Gross SR @ 1x) | `+0.621 / +0.482 / +0.480` (`+0.886`) | `+0.586 / +0.376 / +0.203` (**`+0.896`**) | GP beats QP on Gross SR (OOS `+0.710` vs `+0.652`, MaxDD `-3.39%` vs `-5.10%`) but lacks an L1 no-trade deadband under 2x/3x proportional spreads and `pure_null` (`14.5bp` vs `2.7bp`). |
+| **GP Riccati** — KF49 (`1x / 2x / 3x`) | Net SR (OOS 1x) | `+1.028 / +0.714 / +0.495` (`+0.057`) | `+0.970 / +0.615 / +0.340` (**`+0.130`**) | GP solves 2.0x–4.0x faster than the QP at `N = 49`, but 2.3x–3.0x slower at `N = 180`. Combined with capacity results: use L1 deadband + exact 3/2-power AC (`premia_v3_impact_aware`) to capture both spread suppression and institutional `$1B` capacity. |
 
 ---
 
@@ -212,7 +223,7 @@ print(f"Net SR: {summary['net_sharpe']:+.3f} | Beta: {summary['realized_beta']:+
 | [`examples/quickstart.py`](examples/quickstart.py) | Self-contained offline quickstart (~2s, pure NumPy/SciPy) |
 | [`results/`](results/) | Verified reproducible JSON summaries (`benchmark_summary.json`, `v3_study_summary.json`) |
 | [`docs/methodology.md`](docs/methodology.md) | Complete mathematical specification (v0.2 + v0.3 extensions), timing contract, statistical tests, and limitations |
-| [`tests/`](tests/) | Offline verification suite (100 tests): causality, convex allocator vs SciPy SLSQP (incl. 3/2-power AC), POET PCA, GP Riccati vs `solve_discrete_are`, accounting, metrics, published numbers vs `results/`, and hygiene |
+| [`tests/`](tests/) | Offline verification suite (167 tests): causality, missing data and infeasible limits, data loaders on fabricated sources, convex allocator vs SciPy SLSQP (incl. 3/2-power AC), POET PCA, GP Riccati vs `solve_discrete_are`, accounting, metrics, published numbers vs `results/`, and hygiene |
 
 ---
 
