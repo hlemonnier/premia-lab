@@ -49,6 +49,34 @@ def _simulate_panel(
     return R, X, true_beta
 
 
+@pytest.mark.parametrize("scale", [0.05, 1.0, 20.0])
+def test_qlike_volatility_fit_converges_to_its_gradient_tolerance(scale: float) -> None:
+    """The fit must stop because its gradient is small, not because the line search gave up.
+
+    Near the optimum the predicted decrease falls below the rounding error of the loss, so an
+    exact sufficient-decrease test rejects good Newton steps. Failure modes covered: stopping at
+    a gradient far above ``tol``, for small, unit and large variance ratios, on short and long
+    samples, with nearly collinear regressors.
+    """
+    from premia_lab.risk import _fit_qlike_har
+
+    ridge = 0.5
+    worst = 0.0
+    for seed in range(40):
+        rng = np.random.default_rng(seed)
+        n = 30 if seed % 2 else 1500
+        common = rng.normal(0.0, 0.4, (n, 1))
+        X = common + rng.normal(0.0, 1e-3 if seed % 4 < 2 else 0.2, (n, 3))
+        y = scale * np.exp(0.3 * common[:, 0]) * rng.chisquare(5, n) / 5.0
+        w = _fit_qlike_har(X, y, ridge=ridge)
+
+        Z = np.column_stack([np.ones(n), X])
+        ratio = np.clip(y, 1e-6, 50.0) * np.exp(-(Z @ w))
+        grad = Z.T @ (1.0 - ratio) / n + ridge * np.r_[0.0, w[1:]]
+        worst = max(worst, float(np.max(np.abs(grad))))
+    assert worst < 2e-10
+
+
 @pytest.mark.parametrize(
     "preset",
     ["baseline_ols", "premia_v2_full", "premia_v2_with_residuals", "premia_v2_quadratic"],
@@ -78,13 +106,12 @@ def test_stock_permutation_equivariance(preset: str) -> None:
 
     assert float(np.max(np.abs(f2.expected_returns - f1.expected_returns[:, perm]))) < 1e-11
     assert float(np.max(np.abs(f2.betas - f1.betas[:, perm]))) < 1e-11
-    # specific_var = base variance * fitted volatility multiplier. The fit's line search stops on
-    # rounding noise, so the multiplier only repeats to ~1e-8; the base variance is exact.
+    # specific_var = base variance * fitted volatility multiplier
     scale1 = f1.diagnostics["vol_scale_common"][:, None]
     scale2 = f2.diagnostics["vol_scale_common"][:, None]
     base1, base2 = f1.specific_var / scale1, f2.specific_var / scale2
     assert float(np.max(np.abs(base2 - base1[:, perm]))) < 1e-14
-    assert float(np.max(np.abs(scale2 / scale1 - 1.0))) < 1e-6
+    assert float(np.max(np.abs(scale2 / scale1 - 1.0))) < 1e-11
     assert float(np.max(np.abs(f2.premia - f1.premia))) < 1e-11
 
     # Factor covariance F = L L' is stock-permutation invariant

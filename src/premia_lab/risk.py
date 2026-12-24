@@ -70,6 +70,9 @@ def _fit_qlike_har(
         return float(np.mean(y_safe * np.exp(-eta) + eta) + 0.5 * float(pen @ (wv * wv)))
 
     cur_loss = loss(w)
+    # Near the optimum the predicted decrease is below the rounding error of the loss, so the
+    # line search allows for that error instead of rejecting good Newton steps.
+    rounding = 8.0 * np.finfo(np.float64).eps
     for _ in range(max_iter):
         eta = np.clip(Z @ w, -5.0, 5.0)
         r = y_safe * np.exp(-eta)
@@ -90,7 +93,8 @@ def _fit_qlike_har(
         for _ in range(20):
             cand = w + t_step * step
             c_loss = loss(cand)
-            if np.isfinite(c_loss) and c_loss <= cur_loss + 1e-4 * t_step * slope:
+            slack = rounding * max(1.0, abs(cur_loss))
+            if np.isfinite(c_loss) and c_loss <= cur_loss + 1e-4 * t_step * slope + slack:
                 w = cand
                 cur_loss = c_loss
                 accepted = True
