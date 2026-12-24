@@ -294,3 +294,15 @@ Dollar and shrunk-beta neutrality are enforced via Schur complement in the Bellm
    * *Quadratic terms (`include_quadratic=True`)* degraded 40-year survivorship-free KF49 Dev+Val Sharpe from `+1.155` to `+0.355` and hurt stationary linear synthetic performance (`+2.358 → +2.128`), so it was rejected prior to OOS unlock. On the subsequent US equities Locked OOS split, `premia_v2_quadratic` happened to reach `+0.795`—we report this transparently without retroactively changing the frozen default.
    * *Pooled idiosyncratic residual reversal (`use_residual_alpha=True`)* added essentially zero net benefit after transaction costs on both real panels (`+1.030` vs `+1.028` on 50y KF49; `+0.500` vs `+0.523` on US Equities OOS) and remained disabled.
 4. **Execution Model Idealizations**: Close-to-close proportional (and optional quadratic) trading costs omit intraday market impact, short-borrow fees, locate constraints, and corporate-action execution frictions. This is quantitative research software, not a live trading system.
+5. **Known Approximations, Measured and Left Unchanged**: five changes to the frozen model were measured on 2026-12-24, on Dev+Val only. None improves the net Sharpe measurably, so the frozen model stays as published. Each cell is the paired change in net Sharpe with its $95\%$ block-bootstrap interval, against `premia_v2_full` (against `premia_v3_hybrid_risk` for the GLS row). The US panel is a later download than the published one.
+
+   | Change | KF49 Dev+Val | US equities Dev+Val |
+   |---|---:|---:|
+   | Persistence $\hat{\phi}_k$ ignores the all-zero warmup of late characteristics (it starts at $0$ today) | -0.003 [-0.113, +0.145] | +0.001 [-0.073, +0.075] |
+   | Specific variance corrected for the degrees of freedom of the daily regression | -0.011 [-0.209, +0.181] | +0.021 [-0.029, +0.071] |
+   | Premia GLS includes the latent PCA factors of hybrid presets | +0.005 [-0.009, +0.019] | -0.054 [-0.198, +0.092] |
+   | Training residuals clipped at $3\sigma$ | +0.001 [-0.027, +0.028] | -0.035 [-0.125, +0.056] |
+   | Premia trained on 5-day signal lags, without decay attenuation | -0.535 [-0.809, -0.243] | -0.173 [-0.485, +0.122] |
+
+   The degrees-of-freedom correction also makes the KF49 volatility forecast worse (`vol_ratio` from `1.007` to `0.966`).
+6. **Numerically Fragile Cells**: rerunning the KF49 benchmark on the same data on another machine moves 161 of its 170 net Sharpe values by less than `0.001`. The exceptions are `premia_v2_no_condvol` at 3x cost on Val (`0.0012`) and `premia_v2_quadratic` at 2x and 3x cost, whose Locked OOS Sharpe at 3x goes from `-0.146` to `+0.115`. That book holds almost nothing there (mean gross exposure `0.060`), so rounding can decide which trades happen. Do not read anything into that cell.
