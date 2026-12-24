@@ -31,7 +31,9 @@ import datetime as dt
 import hashlib
 import io
 import json
+import os
 import time
+import warnings
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -43,6 +45,7 @@ import requests
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CACHE_DIR = REPO_ROOT / "data"
+PUBLISHED_SUMMARY = REPO_ROOT / "results" / "benchmark_summary.json"
 
 KF_IND49_URL = "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/49_Industry_Portfolios_daily_CSV.zip"
 KF_FF5_URL = "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/F-F_Research_Data_5_Factors_2x3_daily_CSV.zip"
@@ -289,6 +292,10 @@ TICKER_TO_SECTOR: dict[str, str] = {
 }
 
 
+class DownloadError(RuntimeError):
+    """A public source could not be reached, or answered with something unusable."""
+
+
 @dataclass(frozen=True)
 class MarketPanel:
     """Aligned daily market dataset ready for causal feature construction & backtesting."""
@@ -363,22 +370,87 @@ def panel_data_record(panel: MarketPanel) -> dict[str, Any]:
     }
 
 
-def _download_bytes(url: str, timeout: int = 30, retries: int = 3) -> bytes:
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; premia-lab-benchmark/1.0)"}
-    last_err: Optional[Exception] = None
-    for attempt in range(retries):
+def describe_provenance(panel: MarketPanel, record: dict[str, Any]) -> str:
+    """Say which data a run uses and whether it is the data behind the published results."""
+    published = json.loads(PUBLISHED_SUMMARY.read_text())["results"]
+    hashes = {entry["data"]["content_sha256"] for entry in published.values() if "data" in entry}
+    lines = [
+        f"{panel.name}: {len(panel.dates)} days x {len(panel.tickers)} assets, "
+        f"retrieved {record['retrieved_utc']}, "
+        + (
+            "same data as the published results."
+            if record["content_sha256"] in hashes
+            else "not the data behind the published results, so numbers can differ."
+        )
+    ]
+    dropped = panel.metadata.get("dropped_tickers") or {}
+    if dropped:
+        lines.append("  left out: " + ", ".join(f"{k} ({v})" for k, v in dropped.items()))
+    return "\n".join(lines)
+
+
+def _read_cache(cache_path: Path, meta_path: Path) -> Optional[tuple[dict[str, Any], dict]]:
+    """Return ``(arrays, metadata)`` of a cached panel, or None when there is no cache."""
+    if not (cache_path.exists() and meta_path.exists()):
+        return None
+    meta = json.loads(meta_path.read_text())
+    if _sha256_file(cache_path) != meta.get("sha256"):
+        raise ValueError(
+            f"{cache_path} does not match the checksum recorded in {meta_path.name}. "
+            "Delete it, or pass force_refresh=True, to download the panel again."
+        )
+    with np.load(cache_path, allow_pickle=False) as data:
+        return dict(data), meta
+
+
+def _write_arrays(path: Path, arrays: dict[str, np.ndarray]) -> None:
+    """Write an ``.npz`` file in one step, so an interrupted run leaves no partial file."""
+    partial = path.with_suffix(".partial.npz")
+    np.savez_compressed(partial, **arrays)
+    os.replace(partial, path)
+
+
+def _http_get(
+    url: str,
+    *,
+    headers: dict[str, str],
+    params: Optional[dict[str, Any]] = None,
+    timeout: int = 30,
+    attempts: int = 5,
+) -> Optional[Any]:
+    """GET ``url``, retrying rate limits, server errors and dropped connections.
+
+    Returns None when the source answers that it has no such data (HTTP 400 or 404).
+    """
+    problem = ""
+    for attempt in range(attempts):
+        if attempt > 0:
+            time.sleep(1.5 * 2.0 ** (attempt - 1))
         try:
-            resp = requests.get(url, headers=headers, timeout=timeout)
-            if resp.status_code == 200:
-                return resp.content
-            if resp.status_code in (429, 500, 502, 503, 504):
-                time.sleep(1.5 * (attempt + 1))
-                continue
-            resp.raise_for_status()
-        except Exception as exc:
-            last_err = exc
-            time.sleep(1.0 * (attempt + 1))
-    raise RuntimeError(f"Failed to fetch {url} after {retries} attempts: {last_err}")
+            resp = requests.get(url, params=params, headers=headers, timeout=timeout)
+        except OSError as exc:  # base class of requests.RequestException
+            problem = str(exc)
+            continue
+        if resp.status_code == 200:
+            return resp
+        if resp.status_code in (400, 404):
+            return None
+        problem = f"HTTP {resp.status_code}"
+        if resp.status_code != 429 and resp.status_code < 500:
+            break
+    raise DownloadError(f"Could not download {url}: {problem}")
+
+
+def _download_table(url: str) -> tuple[np.ndarray, list[str], np.ndarray]:
+    """Download a Ken French zip archive and parse its first daily table."""
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; premia-lab-benchmark/1.0)"}
+    resp = _http_get(url, headers=headers)
+    if resp is None:
+        raise DownloadError(f"{url} does not exist")
+    try:
+        return _parse_ken_french_first_table(resp.content)
+    except (zipfile.BadZipFile, ValueError) as exc:
+        raise DownloadError(f"{url} did not return a daily table: {exc}") from exc
 
 
 def _parse_ken_french_first_table(zip_bytes: bytes) -> tuple[np.ndarray, list[str], np.ndarray]:
@@ -452,8 +524,8 @@ def load_ff_factors(
         rf = data["RF"].astype(np.float64)
         return dates, factors, rf
 
-    ff5_dates, ff5_cols, ff5_vals = _parse_ken_french_first_table(_download_bytes(KF_FF5_URL))
-    mom_dates, mom_cols, mom_vals = _parse_ken_french_first_table(_download_bytes(KF_MOM_URL))
+    ff5_dates, ff5_cols, ff5_vals = _download_table(KF_FF5_URL)
+    mom_dates, _, mom_vals = _download_table(KF_MOM_URL)
 
     # Align by exact date intersection
     common, idx_ff, idx_mom = np.intersect1d(ff5_dates, mom_dates, return_indices=True)
@@ -483,8 +555,24 @@ def load_ff_factors(
     }
     rf = ff5_map["RF"][valid]
 
-    np.savez_compressed(cache_path, dates=dates, RF=rf, **factors)
+    _write_arrays(cache_path, {"dates": dates, "RF": rf, **factors})
     return dates, factors, rf
+
+
+def _load_factors_through(
+    last_date: str, cache_dir: Path, force_refresh: bool
+) -> tuple[np.ndarray, dict[str, np.ndarray], np.ndarray]:
+    """Load the factors, downloading them again when the cached ones end before ``last_date``."""
+    loaded = load_ff_factors(cache_dir=cache_dir, force_refresh=force_refresh)
+    if loaded[0][-1] < last_date and not force_refresh:
+        loaded = load_ff_factors(cache_dir=cache_dir, force_refresh=True)
+    return loaded
+
+
+def _warn_if_short(name: str, last_date: str, end_date: str) -> None:
+    """Warn when a panel stops over ten days before the requested end (sources publish late)."""
+    if dt.date.fromisoformat(end_date) - dt.date.fromisoformat(last_date) > dt.timedelta(days=10):
+        warnings.warn(f"{name} ends on {last_date}, before the requested {end_date}", stacklevel=3)
 
 
 def load_kf49_panel(
@@ -497,12 +585,14 @@ def load_kf49_panel(
     """Load survivorship-free Ken French 49 Industry Portfolios daily panel (1974–2025)."""
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    cache_path = cache_dir / "kf49_daily_1974_2025.npz"
-    meta_path = cache_dir / "kf49_daily_1974_2025.json"
+    stem = "kf49_daily_1974_2025"
+    if (start_date, end_date) != ("1974-01-01", "2025-12-31"):
+        stem = f"kf49_daily_{start_date}_{end_date}"
+    cache_path, meta_path = cache_dir / f"{stem}.npz", cache_dir / f"{stem}.json"
 
-    if cache_path.exists() and meta_path.exists() and not force_refresh:
-        data = np.load(cache_path, allow_pickle=False)
-        meta = json.loads(meta_path.read_text())
+    cached = None if force_refresh else _read_cache(cache_path, meta_path)
+    if cached is not None:
+        data, meta = cached
         dates = data["dates"].astype("U10")
         returns = data["returns"].astype(np.float64)
         factors = {
@@ -522,15 +612,16 @@ def load_kf49_panel(
             metadata=meta,
         )
 
-    ind_dates, ind_cols, ind_vals = _parse_ken_french_first_table(_download_bytes(KF_IND49_URL))
-    ff_dates, ff_factors, ff_rf = load_ff_factors(cache_dir=cache_dir, force_refresh=force_refresh)
+    ind_dates, ind_cols, ind_vals = _download_table(KF_IND49_URL)
 
     # Restrict to date window & intersect with FF5+Mom dates
     in_range = (ind_dates >= start_date) & (ind_dates <= end_date)
     ind_dates = ind_dates[in_range]
     ind_vals = ind_vals[in_range]
+    ff_dates, ff_factors, ff_rf = _load_factors_through(ind_dates[-1], cache_dir, force_refresh)
 
     common, idx_ind, idx_ff = np.intersect1d(ind_dates, ff_dates, return_indices=True)
+    _warn_if_short("kf49_industries", str(common[-1]), end_date)
     rets = ind_vals[idx_ind]
     missing_per_col = np.isnan(rets).sum(axis=0)
     keep_cols = missing_per_col == 0
@@ -541,13 +632,8 @@ def load_kf49_panel(
     aligned_factors = {k: v[idx_ff] for k, v in ff_factors.items()}
     aligned_rf = ff_rf[idx_ff]
 
-    np.savez_compressed(
-        cache_path,
-        dates=common,
-        returns=rets,
-        rf=aligned_rf,
-        **{f"fac_{k}": v for k, v in aligned_factors.items()},
-    )
+    arrays = {"dates": common, "returns": rets, "rf": aligned_rf}
+    _write_arrays(cache_path, arrays | {f"fac_{k}": v for k, v in aligned_factors.items()})
     meta = {
         "name": "kf49_industries",
         "source": KF_IND49_URL,
@@ -580,67 +666,47 @@ def load_kf49_panel(
 
 
 def _fetch_yahoo_ohlcv(
-    ticker: str,
-    period1: int,
-    period2: int,
-    timeout: int = 20,
-    retries: int = 3,
+    ticker: str, period1: int, period2: int
 ) -> Optional[dict[str, np.ndarray]]:
-    """Fetch daily OHLCV + AdjClose from Yahoo Finance v8 chart JSON API."""
+    """Fetch daily OHLCV + AdjClose from Yahoo Finance v8 chart JSON API.
+
+    Returns None when Yahoo has no data for ``ticker``. Raises :class:`DownloadError` when it
+    could not be reached or its answer could not be read.
+    """
     url = YAHOO_CHART_URL.format(ticker=ticker)
     params = {"period1": period1, "period2": period2, "interval": "1d", "events": "div,splits"}
     headers = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"}
+    resp = _http_get(url, params=params, headers=headers, timeout=20)
+    if resp is None:
+        return None
+    try:
+        results = resp.json()["chart"]["result"]
+        if not results or not results[0].get("timestamp"):
+            return None
+        # Yahoo daily bars are timestamped at market open (~13:30 or 14:30 UTC), so the UTC date
+        # is the US trading date
+        dates = np.array(
+            [
+                dt.datetime.fromtimestamp(t, tz=dt.timezone.utc).strftime("%Y-%m-%d")
+                for t in results[0]["timestamp"]
+            ],
+            dtype="U10",
+        )
+        quote = results[0]["indicators"]["quote"][0]
+        columns = {name: quote[name] for name in ("close", "high", "low", "volume")}
+        columns["adj_close"] = results[0]["indicators"]["adjclose"][0]["adjclose"]
+        bars = {
+            name: np.array([np.nan if v is None else float(v) for v in values], dtype=np.float64)
+            for name, values in columns.items()
+        }
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        raise DownloadError(f"Could not read Yahoo's answer for {ticker}: {exc!r}") from exc
+    if any(values.shape != dates.shape for values in bars.values()):
+        raise DownloadError(f"Yahoo's answer for {ticker} has columns of different lengths")
 
-    for attempt in range(retries):
-        try:
-            resp = requests.get(url, params=params, headers=headers, timeout=timeout)
-            if resp.status_code == 429:
-                time.sleep(1.5 * (attempt + 1))
-                continue
-            if resp.status_code != 200:
-                return None
-            payload = resp.json()
-            results = payload.get("chart", {}).get("result")
-            if not results:
-                return None
-            res = results[0]
-            ts = res.get("timestamp")
-            if not ts:
-                return None
-            quote = res["indicators"]["quote"][0]
-            adj_list = res["indicators"]["adjclose"][0]["adjclose"]
-            n = len(ts)
-            # Convert UTC timestamps to US Eastern trading dates cleanly
-            # Yahoo daily bars are timestamped at market open (~13:30 or 14:30 UTC)
-            dates = np.array(
-                [dt.datetime.fromtimestamp(t, tz=dt.timezone.utc).strftime("%Y-%m-%d") for t in ts],
-                dtype="U10",
-            )
-
-            def _to_arr(seq: list[Any]) -> np.ndarray:
-                return np.array([np.nan if v is None else float(v) for v in seq], dtype=np.float64)
-
-            close = _to_arr(quote["close"])
-            high = _to_arr(quote["high"])
-            low = _to_arr(quote["low"])
-            vol = _to_arr(quote["volume"])
-            adj = _to_arr(adj_list)
-            if len(close) != n or len(adj) != n:
-                return None
-
-            # Deduplicate dates if Yahoo includes a duplicate final bar
-            _, uniq_idx = np.unique(dates, return_index=True)
-            return {
-                "dates": dates[uniq_idx],
-                "close": close[uniq_idx],
-                "high": high[uniq_idx],
-                "low": low[uniq_idx],
-                "volume": vol[uniq_idx],
-                "adj_close": adj[uniq_idx],
-            }
-        except Exception:
-            time.sleep(0.8 * (attempt + 1))
-    return None
+    # Deduplicate dates if Yahoo includes a duplicate final bar
+    dates, uniq_idx = np.unique(dates, return_index=True)
+    return {"dates": dates} | {name: values[uniq_idx] for name, values in bars.items()}
 
 
 def load_us_equities_panel(
@@ -655,12 +721,14 @@ def load_us_equities_panel(
     """Load liquid US large-cap equities daily OHLCV panel (2009–2025) with FF5+Mom factors."""
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    cache_path = cache_dir / "us_equities_2009_2025.npz"
-    meta_path = cache_dir / "us_equities_2009_2025.json"
+    stem = "us_equities_2009_2025"
+    if (start_date, end_date, min_coverage) != ("2008-12-26", "2025-12-31", 0.995):
+        stem = f"us_equities_{start_date}_{end_date}_{min_coverage:g}"
+    cache_path, meta_path = cache_dir / f"{stem}.npz", cache_dir / f"{stem}.json"
 
-    if cache_path.exists() and meta_path.exists() and not force_refresh:
-        data = np.load(cache_path, allow_pickle=False)
-        meta = json.loads(meta_path.read_text())
+    cached = None if force_refresh else _read_cache(cache_path, meta_path)
+    if cached is not None:
+        data, meta = cached
         dates = data["dates"].astype("U10")
         returns = data["returns"].astype(np.float64)
         factors = {
@@ -698,27 +766,38 @@ def load_us_equities_panel(
     # Fetch SPY first for authoritative NYSE trading calendar
     spy = _fetch_yahoo_ohlcv("SPY", p1, p2)
     if spy is None:
-        raise RuntimeError("Could not download SPY calendar from Yahoo Finance.")
-
-    ff_dates, ff_factors, ff_rf = load_ff_factors(cache_dir=cache_dir, force_refresh=force_refresh)
+        raise DownloadError("Yahoo Finance has no data for SPY, which sets the trading calendar.")
 
     # Intersect SPY dates with FF5+Mom dates and clip to [2008-12-26, end_date]
     cal_raw = spy["dates"]
     cal_raw = cal_raw[(cal_raw >= start_date) & (cal_raw <= end_date)]
+    ff_dates, ff_factors, ff_rf = _load_factors_through(cal_raw[-1], cache_dir, force_refresh)
     cal_dates, _, idx_ff_cal = np.intersect1d(cal_raw, ff_dates, return_indices=True)
+    _warn_if_short("us_equities", str(cal_dates[-1]), end_date)
     # Require the first row to be prior to 2009-01-01 so return on first 2009 trading day is exact
     T_cal = len(cal_dates)
     date_to_pos = {str(d): i for i, d in enumerate(cal_dates)}
 
     # Parallel polite download for all candidate tickers
     raw_by_ticker: dict[str, dict[str, np.ndarray]] = {}
+    failed: list[str] = []
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futs = {pool.submit(_fetch_yahoo_ohlcv, tk, p1, p2): tk for tk in US_EQUITY_TICKERS}
         for fut in as_completed(futs):
             tk = futs[fut]
-            res = fut.result()
+            try:
+                res = fut.result()
+            except DownloadError:
+                failed.append(tk)
+                continue
             if res is not None:
                 raw_by_ticker[tk] = res
+    if failed:
+        raise DownloadError(
+            f"{len(failed)} of {len(US_EQUITY_TICKERS)} tickers failed to download "
+            f"({', '.join(sorted(failed))}). Nothing was cached, because a panel without them "
+            "would silently change every result. Run again later."
+        )
 
     kept_tickers: list[str] = []
     dropped_reasons: dict[str, str] = {}
@@ -732,7 +811,7 @@ def load_us_equities_panel(
     for tk in US_EQUITY_TICKERS:
         d = raw_by_ticker.get(tk)
         if d is None:
-            dropped_reasons[tk] = "download_failed"
+            dropped_reasons[tk] = "no_data"
             continue
 
         adj_a = np.full(T_cal, np.nan, dtype=np.float64)
@@ -823,18 +902,17 @@ def load_us_equities_panel(
     aligned_rf = ff_rf[idx_ff_final]
     sectors = [TICKER_TO_SECTOR[tk] for tk in kept_tickers]
 
-    np.savez_compressed(
-        cache_path,
-        dates=dates_final,
-        returns=rets_final,
-        adj_close=adj_final,
-        close=close_final,
-        high=high_final,
-        low=low_final,
-        volume=vol_final,
-        rf=aligned_rf,
-        **{f"fac_{k}": v for k, v in aligned_factors.items()},
-    )
+    arrays = {
+        "dates": dates_final,
+        "returns": rets_final,
+        "adj_close": adj_final,
+        "close": close_final,
+        "high": high_final,
+        "low": low_final,
+        "volume": vol_final,
+        "rf": aligned_rf,
+    }
+    _write_arrays(cache_path, arrays | {f"fac_{k}": v for k, v in aligned_factors.items()})
 
     sector_counts: dict[str, int] = {}
     for s in sectors:

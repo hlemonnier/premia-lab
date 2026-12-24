@@ -41,6 +41,7 @@ from benchmarks.capacity import (  # noqa: E402
     run_aum_capacity_sweep,
 )
 from benchmarks.data_loader import (  # noqa: E402
+    describe_provenance,
     load_kf49_panel,
     load_us_equities_panel,
     panel_data_record,
@@ -67,6 +68,7 @@ from benchmarks.synthetic import (  # noqa: E402
 from premia_lab.backtest import run_backtest, slice_result  # noqa: E402
 from premia_lab.metrics import paired_sharpe_bootstrap, summarize_backtest  # noqa: E402
 
+EXPERIMENTS: tuple[str, ...] = ("capacity", "hybrid_risk", "gp_riccati", "readme_overlay")
 FRESH_SYNTHETIC_SEEDS: tuple[int, ...] = (100, 101, 102, 103, 104)
 V2_SYNTHETIC_SEEDS: tuple[int, ...] = (20260101, 20260102, 20260103)
 LEGACY_TOY_SEEDS: tuple[int, ...] = (20261030,) + tuple(range(1, 20))
@@ -515,19 +517,33 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Run Premia Lab v0.3 Institutional Study.")
     parser.add_argument(
         "--experiments",
-        default="capacity,hybrid_risk,gp_riccati,readme_overlay",
-        help="Comma-separated experiments: capacity,hybrid_risk,gp_riccati,readme_overlay",
+        default=",".join(EXPERIMENTS),
+        help=f"Comma-separated experiments: {','.join(EXPERIMENTS)}",
     )
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--no-legacy", action="store_true")
     parser.add_argument(
         "--output",
         type=Path,
-        default=REPO_ROOT / "results" / "v3_study_summary.json",
+        default=None,
+        help="Summary JSON (defaults to the published file for a complete study).",
     )
     args = parser.parse_args(argv)
 
     exps = [e.strip() for e in args.experiments.split(",") if e.strip()]
+    unknown = [e for e in exps if e not in EXPERIMENTS]
+    if unknown:
+        raise SystemExit(f"Unknown experiments {unknown}; available: {list(EXPERIMENTS)}")
+    output = args.output
+    if output is None:
+        output = REPO_ROOT / "results" / "v3_study_summary.json"
+        if set(exps) != set(EXPERIMENTS) or args.no_legacy:
+            raise SystemExit(f"A partial study would replace {output}: pass another --output.")
+
+    panels = {"kf49": load_kf49_panel(), "us_equities": load_us_equities_panel()}
+    data = {name: panel_data_record(panel) for name, panel in panels.items()}
+    for name, panel in panels.items():
+        print(describe_provenance(panel, data[name]))
     summary: dict[str, Any] = {
         "schema_version": 2,
         "version": "0.3.0",
@@ -539,10 +555,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             ),
             "n_trials_dsr_v02_policies": V02_TRIALS,
         },
-        "data": {
-            "kf49": panel_data_record(load_kf49_panel()),
-            "us_equities": panel_data_record(load_us_equities_panel()),
-        },
+        "data": data,
         "experiments": {},
     }
 
@@ -565,9 +578,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
 
     cleaned = clean_json(summary)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(cleaned, separators=(",", ":")) + "\n")
-    print(f"Saved {args.output} ({args.output.stat().st_size:,} bytes)")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(cleaned, separators=(",", ":")) + "\n")
+    print(f"Saved {output} ({output.stat().st_size:,} bytes)")
     return 0
 
 
