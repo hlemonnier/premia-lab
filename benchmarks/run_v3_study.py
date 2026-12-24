@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import sys
 import time
@@ -44,6 +43,7 @@ from benchmarks.capacity import (  # noqa: E402
 from benchmarks.data_loader import (  # noqa: E402
     load_kf49_panel,
     load_us_equities_panel,
+    panel_data_record,
 )
 from benchmarks.features import (  # noqa: E402
     build_equity_features,
@@ -52,6 +52,13 @@ from benchmarks.features import (  # noqa: E402
     estimate_kf49_costs,
 )
 from benchmarks.run_benchmarks import _sample_monthly_equity  # noqa: E402
+from benchmarks.summary import (  # noqa: E402
+    V02_TRIALS,
+    V03_SPECIFICATIONS,
+    V03_TRIALS,
+    clean_json,
+    dsr_trials,
+)
 from benchmarks.synthetic import (  # noqa: E402
     SYNTHETIC_SCENARIOS,
     generate_legacy_toy_panel,
@@ -63,18 +70,6 @@ from premia_lab.metrics import paired_sharpe_bootstrap, summarize_backtest  # no
 FRESH_SYNTHETIC_SEEDS: tuple[int, ...] = (100, 101, 102, 103, 104)
 V2_SYNTHETIC_SEEDS: tuple[int, ...] = (20260101, 20260102, 20260103)
 LEGACY_TOY_SEEDS: tuple[int, ...] = (20261030,) + tuple(range(1, 20))
-
-
-def _clean_json(v: Any, nd: int = 4) -> Any:
-    if isinstance(v, float):
-        if math.isnan(v) or math.isinf(v):
-            return None
-        return round(v, nd)
-    if isinstance(v, dict):
-        return {k: _clean_json(val, nd) for k, val in v.items()}
-    if isinstance(v, list):
-        return [_clean_json(x, nd) for x in v]
-    return v
 
 
 def _compact_metrics(m: dict[str, Any]) -> dict[str, Any]:
@@ -173,7 +168,8 @@ def _real_policy_worker(
                 continue
             sub = slice_result(res, mask)
             facs = {k: v[sub.scored_indices] for k, v in panel.factors.items()}
-            sp_out[sp] = _compact_metrics(summarize_backtest(sub, n_trials=14, factors=facs))
+            metrics = summarize_backtest(sub, n_trials=dsr_trials(pname), factors=facs)
+            sp_out[sp] = _compact_metrics(metrics)
         by_cm[cm_key] = sp_out
     return pname, by_cm, net_1x, dates_1x
 
@@ -533,8 +529,20 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     exps = [e.strip() for e in args.experiments.split(",") if e.strip()]
     summary: dict[str, Any] = {
-        "schema_version": 1,
+        "schema_version": 2,
         "version": "0.3.0",
+        "evaluation_protocol": {
+            "n_trials_dsr": V03_TRIALS,
+            "n_trials_breakdown": (
+                f"{V02_TRIALS} v0.2 trials + {len(V03_SPECIFICATIONS)} v0.3 specifications: "
+                + ", ".join(V03_SPECIFICATIONS)
+            ),
+            "n_trials_dsr_v02_policies": V02_TRIALS,
+        },
+        "data": {
+            "kf49": panel_data_record(load_kf49_panel()),
+            "us_equities": panel_data_record(load_us_equities_panel()),
+        },
         "experiments": {},
     }
 
@@ -556,7 +564,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             workers=args.workers
         )
 
-    cleaned = _clean_json(summary, nd=4)
+    cleaned = clean_json(summary)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(cleaned, separators=(",", ":")) + "\n")
     print(f"Saved {args.output} ({args.output.stat().st_size:,} bytes)")

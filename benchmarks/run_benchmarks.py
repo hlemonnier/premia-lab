@@ -34,6 +34,7 @@ from benchmarks.data_loader import (  # noqa: E402
     MarketPanel,
     load_kf49_panel,
     load_us_equities_panel,
+    panel_data_record,
 )
 from benchmarks.features import (  # noqa: E402
     build_equity_features,
@@ -41,6 +42,7 @@ from benchmarks.features import (  # noqa: E402
     estimate_equity_costs,
     estimate_kf49_costs,
 )
+from benchmarks.summary import compact_report  # noqa: E402
 from benchmarks.synthetic import (  # noqa: E402
     SYNTHETIC_SCENARIOS,
     generate_legacy_toy_panel,
@@ -301,7 +303,9 @@ def evaluate_real_panel(
         "input_date_range": [str(panel.dates[0]), str(panel.dates[end_idx - 1])],
         "start_day": int(start_day),
         "end_idx": int(end_idx),
+        "splits": {k: list(v) for k, v in panel.splits.items()},
         "n_assets": int(panel.returns.shape[1]),
+        "data": panel_data_record(panel),
         "cost_bps_stats": {
             "min": float(costs[:end_idx].min() * 1e4),
             "median": float(np.median(costs[:end_idx]) * 1e4),
@@ -652,7 +656,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument(
         "--legacy-seeds", type=int, default=20, help="Number of seeds for legacy toy comparison."
     )
-    parser.add_argument("--output", type=Path, default=None, help="Optional JSON output path.")
+    parser.add_argument(
+        "--output", type=Path, default=None, help="Write the published summary JSON here."
+    )
+    parser.add_argument(
+        "--raw-output", type=Path, default=None, help="Write every computed metric here."
+    )
     parser.add_argument("--no-legacy", action="store_true", help="Skip optional legacy_n0 policy.")
     parser.add_argument("--workers", type=int, default=1, help="Parallel worker processes.")
     parser.add_argument(
@@ -784,10 +793,16 @@ def main(argv: Optional[list[str]] = None) -> int:
                 f"| {pm['daily_turnover_mean']:.3f} | {pm['realized_beta_mean']:+.3f} |"
             )
 
+    if args.raw_output is not None:
+        args.raw_output.parent.mkdir(parents=True, exist_ok=True)
+        args.raw_output.write_text(json.dumps(report, indent=2, default=str))
+        print(f"\nSaved raw benchmark report to {args.raw_output}")
+
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(json.dumps(report, indent=2, default=str))
-        print(f"\nSaved benchmark report to {args.output}")
+        summary = compact_report(report)
+        args.output.write_text(json.dumps(summary, separators=(",", ":"), allow_nan=False) + "\n")
+        print(f"\nSaved benchmark summary to {args.output}")
 
     return 0
 

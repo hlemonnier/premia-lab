@@ -17,6 +17,7 @@ from benchmarks.data_loader import (
     load_us_equities_panel,
 )
 from benchmarks.features import build_equity_features, estimate_equity_costs
+from benchmarks.summary import dsr_trials
 from premia_lab.backtest import run_backtest, slice_result
 from premia_lab.metrics import capacity_summary, summarize_backtest
 
@@ -131,7 +132,7 @@ def _capacity_policy_worker(
             alloc_totals["fallbacks"] += int(res.metadata["allocator"]["fallbacks"])
 
         facs_all = {k: v[res.scored_indices] for k, v in panel.factors.items()}
-        m_all = summarize_backtest(res, n_trials=14, factors=facs_all)
+        m_all = summarize_backtest(res, n_trials=dsr_trials(pname), factors=facs_all)
         pts_all.append((float(aum), m_all))
 
         if res.scored_dates is not None:
@@ -139,7 +140,7 @@ def _capacity_policy_worker(
             if int(mask_oos.sum()) >= 30:
                 sub_oos = slice_result(res, mask_oos)
                 facs_oos = {k: v[sub_oos.scored_indices] for k, v in panel.factors.items()}
-                m_oos = summarize_backtest(sub_oos, n_trials=14, factors=facs_oos)
+                m_oos = summarize_backtest(sub_oos, n_trials=dsr_trials(pname), factors=facs_oos)
                 pts_oos.append((float(aum), m_oos))
 
     result_obj: dict[str, Any] = {
