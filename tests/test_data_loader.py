@@ -264,7 +264,7 @@ def test_missing_scikit_learn_is_reported(loader, monkeypatch: pytest.MonkeyPatc
     def unavailable() -> None:
         raise ImportError("No module named 'sklearn'")
 
-    monkeypatch.setattr(runner, "make_legacy_n0_baseline", unavailable)
+    monkeypatch.setattr(runner, "LegacyN0Adapter", unavailable)
     with pytest.raises(SystemExit, match="--no-legacy"):
         runner.main(["--panels", "legacy_toy", "--legacy-seeds", "1"])
     assert "legacy_n0" not in runner._policy_factories(include_legacy=False)

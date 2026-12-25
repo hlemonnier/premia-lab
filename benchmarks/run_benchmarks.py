@@ -28,7 +28,6 @@ from benchmarks.baselines import (  # noqa: E402
     EqualWeightMarketBaseline,
     RankLongShortBaseline,
     RidgeDiagBaseline,
-    make_legacy_n0_baseline,
 )
 from benchmarks.data_loader import (  # noqa: E402
     MarketPanel,
@@ -50,7 +49,7 @@ from benchmarks.synthetic import (  # noqa: E402
     generate_synthetic_scenario,
 )
 from premia_lab import PremiaPolicy, make_preset  # noqa: E402
-from premia_lab.backtest import run_backtest, slice_result  # noqa: E402
+from premia_lab.backtest import LegacyN0Adapter, run_backtest, slice_result  # noqa: E402
 from premia_lab.metrics import paired_sharpe_bootstrap, summarize_backtest  # noqa: E402
 
 
@@ -65,13 +64,13 @@ def _policy_factories(
     }
     if include_legacy:
         try:
-            make_legacy_n0_baseline()
+            LegacyN0Adapter()
         except ImportError as exc:
             raise SystemExit(
                 f"legacy_n0 is unavailable ({exc}). Install the 'legacy' extra, or pass "
                 "--no-legacy to leave it out of the results."
             ) from exc
-        factories["legacy_n0"] = make_legacy_n0_baseline
+        factories["legacy_n0"] = LegacyN0Adapter
 
     if include_v2:
         v2_presets = (

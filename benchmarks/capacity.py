@@ -9,7 +9,6 @@ from typing import Any, Callable
 
 import numpy as np
 
-from benchmarks.baselines import make_legacy_n0_baseline
 from benchmarks.data_loader import (
     MarketPanel,
     compute_causal_adv,
@@ -18,7 +17,7 @@ from benchmarks.data_loader import (
 )
 from benchmarks.features import build_equity_features, estimate_equity_costs
 from benchmarks.summary import dsr_trials
-from premia_lab.backtest import run_backtest, slice_result
+from premia_lab.backtest import LegacyN0Adapter, run_backtest, slice_result
 from premia_lab.metrics import capacity_summary, summarize_backtest
 
 DEFAULT_AUM_GRID: tuple[float, ...] = (
@@ -54,7 +53,7 @@ def adv_liquidity_stats(panel: MarketPanel, adv: np.ndarray) -> dict[str, dict[s
 def _make_v3_policy(pname: str) -> Any:
     """Instantiate a named policy cleanly inside main or spawned worker processes."""
     if pname == "legacy_n0":
-        return make_legacy_n0_baseline()
+        return LegacyN0Adapter()
 
     from premia_lab import PremiaPolicy, make_preset
 
