@@ -8,40 +8,9 @@ performed independently per date ``t`` using only cross-sectional values at ``t`
 from __future__ import annotations
 
 import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
 
 from .data_loader import MarketPanel
-
-EQUITY_FEATURE_NAMES: tuple[str, ...] = (
-    "rev_5d",
-    "rev_21d",
-    "mom_6_1",
-    "mom_12_1",
-    "vol_scaled_mom_12_1",
-    "vol_21d",
-    "vol_126d",
-    "beta_126d",
-    "ivol_63d",
-    "downside_vol_63d",
-    "log_adv_21d",
-    "amihud_illiq_21d",
-    "hl_range_21d",
-)
-
-KF49_FEATURE_NAMES: tuple[str, ...] = (
-    "rev_5d",
-    "rev_21d",
-    "mom_3_1",
-    "mom_6_1",
-    "mom_12_1",
-    "vol_scaled_mom_12_1",
-    "vol_21d",
-    "vol_126d",
-    "beta_126d",
-    "ivol_63d",
-    "downside_vol_63d",
-    "skew_63d",
-    "autocorr_21d",
-)
 
 
 def _rolling_sum(arr: np.ndarray, window: int) -> np.ndarray:
@@ -50,8 +19,6 @@ def _rolling_sum(arr: np.ndarray, window: int) -> np.ndarray:
     Uses ``sliding_window_view`` instead of ``cumsum`` to avoid long-horizon
     floating-point cancellation drift and guarantee exact prefix invariance.
     """
-    from numpy.lib.stride_tricks import sliding_window_view
-
     T, N = arr.shape
     out = np.full((T, N), np.nan, dtype=np.float64)
     if T < window:
@@ -71,10 +38,7 @@ def _rolling_std(arr: np.ndarray, window: int) -> np.ndarray:
     out = np.full((T, N), np.nan, dtype=np.float64)
     if T < window:
         return out
-    # Center globally by a rough constant (0 for returns) then use sliding window
     # Using stride_tricks gives exact centered variance with zero catastrophic cancellation
-    from numpy.lib.stride_tricks import sliding_window_view
-
     win = sliding_window_view(arr, window, axis=0)  # (T - w + 1, N, w)
     out[window - 1 :] = np.std(win, axis=2, ddof=0)
     return out
@@ -98,8 +62,6 @@ def _rolling_beta_and_ivol(
     ivol_window: int = 63,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Causal rolling OLS market beta and idiosyncratic volatility."""
-    from numpy.lib.stride_tricks import sliding_window_view
-
     T, N = returns.shape
     betas = np.full((T, N), np.nan, dtype=np.float64)
     if T >= beta_window:
@@ -139,8 +101,6 @@ def _rolling_downside_vol(returns: np.ndarray, window: int = 63) -> np.ndarray:
 
 
 def _rolling_skew(returns: np.ndarray, window: int = 63) -> np.ndarray:
-    from numpy.lib.stride_tricks import sliding_window_view
-
     T, N = returns.shape
     out = np.full((T, N), np.nan, dtype=np.float64)
     if T < window:
@@ -156,8 +116,6 @@ def _rolling_skew(returns: np.ndarray, window: int = 63) -> np.ndarray:
 
 def _rolling_autocorr(returns: np.ndarray, window: int = 21) -> np.ndarray:
     """Causal lag-1 return autocorrelation over trailing ``window`` pairs."""
-    from numpy.lib.stride_tricks import sliding_window_view
-
     T, N = returns.shape
     out = np.full((T, N), np.nan, dtype=np.float64)
     if T < window + 1:
@@ -189,7 +147,6 @@ def cross_section_standardize(raw: np.ndarray, clip: float = 4.0) -> np.ndarray:
             continue
         sub = mat[ok_rows]
         sub_v = valid[ok_rows]
-        # Compute mean and std strictly across valid assets on each day
         safe = np.where(sub_v, sub, 0.0)
         cnt = sub_v.sum(axis=1, keepdims=True).astype(np.float64)
         mean = safe.sum(axis=1, keepdims=True) / cnt

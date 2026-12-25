@@ -23,7 +23,7 @@ V03_SPECIFICATIONS = (
     "gp_riccati",
 )
 V03_TRIALS = V02_TRIALS + len(V03_SPECIFICATIONS)
-_V03_POLICIES = frozenset(V03_SPECIFICATIONS) | {"premia_v3_hybrid_risk", "gp_riccati_impact"}
+_V03_POLICIES = frozenset(V03_SPECIFICATIONS) | {"premia_v3_hybrid_risk"}
 
 _BASE_COST_FIELDS = (
     "n_days",

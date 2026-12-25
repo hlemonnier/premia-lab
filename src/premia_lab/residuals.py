@@ -1,10 +1,8 @@
 """Pooled cross-sectional idiosyncratic residual mean-reversion model.
 
-Replaces legacy N0's O(W N^2) per-stock hard-thresholding correlation scan
-(``|rho| > 3/sqrt(504)``) with a clean O(T N) pooled cross-sectional AR(1) /
-Avellaneda-Lee style residual z-score estimator:
+O(T N) pooled cross-sectional AR(1) / Avellaneda-Lee style residual z-score estimator:
 - Reuses causal residuals ``u`` and lagged specific variances ``d`` from
-  :mod:`premia_lab.risk` (zero redundant recomputation).
+  :mod:`premia_lab.risk`.
 - Pools cross-sectional ``(x_{s-1}, z_s)`` pairs across all ``N`` stocks to
   achieve high statistical power on realistic equity short-term reversal ICs
   (``-0.02`` to ``-0.05``) while controlling false positives via Fama-MacBeth
@@ -21,7 +19,6 @@ import numpy as np
 
 from .config import PremiaConfig
 from .risk import RiskSeries
-from .transforms import build_design_matrix
 
 
 @dataclass
@@ -35,13 +32,11 @@ class ResidualSeries:
 
 
 def run_residual_model(
-    characteristics: np.ndarray,
-    betas: np.ndarray,
     risk_series: RiskSeries,
     baseline_alpha: np.ndarray,
     cfg: PremiaConfig,
     *,
-    alpha_designs: np.ndarray | None = None,
+    alpha_designs: np.ndarray,
 ) -> ResidualSeries:
     """Compute strictly causal pooled cross-sectional residual alpha.
 
@@ -64,8 +59,6 @@ def run_residual_model(
             pooled_tstat=pooled_tstat,
             persistence=persistence,
         )
-
-    X = np.asarray(characteristics, dtype=np.float64)
 
     # Causal standardized residuals: u[s] standardized by specific_var[s] (computed from < s!)
     z = np.zeros((T, N), dtype=np.float64)
@@ -126,12 +119,7 @@ def run_residual_model(
         extra = np.sqrt(np.maximum(d[t], cfg.variance_floor)) * (slope * x_ew[t - 1])
 
         # Project orthogonally to [1, alpha_design(t)] so factor premia are not double-counted
-        if alpha_designs is not None:
-            D_t = alpha_designs[t]
-        else:
-            D_t = build_design_matrix(
-                X[t - 1], betas[t], cfg, include_beta=cfg.include_beta_in_alpha
-            )
+        D_t = alpha_designs[t]
         P_cols = D_t.shape[1]
         if N > P_cols + 4:
             D_aug = np.column_stack([ones, D_t])

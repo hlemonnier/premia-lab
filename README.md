@@ -223,7 +223,7 @@ print(f"Net SR: {summary['net_sharpe']:+.3f} | Beta: {summary['realized_beta']:+
 | [`examples/quickstart.py`](examples/quickstart.py) | Self-contained offline quickstart (~2s, pure NumPy/SciPy) |
 | [`results/`](results/) | Verified reproducible JSON summaries (`benchmark_summary.json`, `v3_study_summary.json`) |
 | [`docs/methodology.md`](docs/methodology.md) | Complete mathematical specification (v0.2 + v0.3 extensions), timing contract, statistical tests, and limitations |
-| [`tests/`](tests/) | Offline verification suite (167 tests): causality, missing data and infeasible limits, data loaders on fabricated sources, convex allocator vs SciPy SLSQP (incl. 3/2-power AC), POET PCA, GP Riccati vs `solve_discrete_are`, accounting, metrics, published numbers vs `results/`, and hygiene |
+| [`tests/`](tests/) | Offline verification suite (166 tests): causality, missing data and infeasible limits, data loaders on fabricated sources, convex allocator vs SciPy SLSQP (incl. 3/2-power AC), POET PCA, GP Riccati vs `solve_discrete_are`, accounting, metrics, published numbers vs `results/`, and hygiene |
 
 ---
 

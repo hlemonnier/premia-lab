@@ -1,11 +1,6 @@
-"""Generate publication-grade benchmark figures from ``results/benchmark_summary.json``.
+"""Draw the README figures from the JSON files under ``results/``, offline.
 
-Completely offline and deterministic: reads only the compact summary JSON
-(including monthly-resampled equity curves) and writes 3 PNGs to ``docs/figures/``:
-
-1. ``docs/figures/kf49_equity_and_ablation.png``
-2. ``docs/figures/us_equities_oos_and_costs.png``
-3. ``docs/figures/synthetic_stress_suite.png``
+Writes the PNGs to ``docs/figures/``. README describes the benchmarks and the v0.3 study.
 """
 
 from __future__ import annotations
@@ -32,8 +27,6 @@ DEFAULT_OUT_DIR = REPO_ROOT / "docs" / "figures"
 COLORS = {
     "premia_v2_full": "#0B6E4F",  # deep emerald
     "premia_v3_hybrid_risk": "#0F4C81",  # deep navy (POET PCA k=5)
-    "premia_v3_impact_aware": "#1B9E77",  # bright emerald
-    "premia_v3_full": "#0F4C81",  # deep navy
     "gp_riccati": "#D95F02",  # burnt orange
     "hybrid_pca_k0": "#0B6E4F",
     "hybrid_pca_k3": "#2E86AB",
@@ -43,19 +36,12 @@ COLORS = {
     "baseline_ols": "#7F8C8D",  # cool gray
     "premia_v2_eb": "#2E86AB",  # teal blue
     "premia_v2_base": "#D48C2E",  # warm amber
-    "premia_v2_quadratic": "#8E44AD",  # muted purple
-    "premia_v2_with_residuals": "#16A085",  # sea green
-    "premia_v2_no_condvol": "#5D6D7E",
-    "premia_v2_no_beta_shrink": "#95A5A6",
     "ridge_diag": "#A93226",
-    "equal_weight": "#BDC3C7",
 }
 
 LABELS = {
     "premia_v2_full": "Premia v2 Full",
     "premia_v3_hybrid_risk": "v3 POET PCA (v0.3)",
-    "premia_v3_impact_aware": "Premia v3 (AC 3/2 Impact + 2% ADV)",
-    "premia_v3_full": "Premia v3 Full (PCA + AC Impact)",
     "gp_riccati": "v3 GP Riccati (v0.3)",
     "hybrid_pca_k0": "Characteristic Only (k=0)",
     "hybrid_pca_k3": "Hybrid + 3 Latent PCA",
@@ -70,7 +56,16 @@ LABELS = {
     "premia_v2_no_condvol": "v2 (No CondVol)",
     "premia_v2_no_beta_shrink": "v2 (No Beta Shrink)",
     "ridge_diag": "Ridge + Diag Risk",
-    "equal_weight": "Equal-Weight Market",
+}
+
+# Drawing order of figures 1 to 3: line width in figure 1, in figure 2, style, z-order
+LINE_STYLES = {
+    "premia_v2_full": (2.3, 2.2, "-", 5),
+    "premia_v3_hybrid_risk": (1.85, 1.85, "-.", 6),
+    "gp_riccati": (1.9, 1.9, "-", 5),
+    "legacy_n0": (1.5, 1.6, "-", 3),
+    "rank_ls": (1.15, 1.15, "--", 2),
+    "baseline_ols": (1.1, 1.1, ":", 2),
 }
 
 
@@ -84,6 +79,8 @@ def _configure_style() -> None:
             "axes.labelsize": 9.5,
             "axes.edgecolor": "#CCCCCC",
             "axes.linewidth": 0.8,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
             "grid.color": "#E5E7EB",
             "grid.linewidth": 0.6,
             "xtick.color": "#374151",
@@ -96,6 +93,13 @@ def _configure_style() -> None:
             "axes.facecolor": "#FFFFFF",
         }
     )
+
+
+def _save(fig: plt.Figure, out_path: Path) -> None:
+    fig.tight_layout()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=130, bbox_inches="tight")
+    plt.close(fig)
 
 
 def _parse_dates(date_strs: list[str]) -> list[dt.datetime]:
@@ -159,35 +163,15 @@ def plot_kf49_equity_and_ablation(
 
     _shade_splits(ax1, "2006-01-01", "2016-01-01", eq_curves["dates"][-1])
 
-    order = [
-        "premia_v2_full",
-        "premia_v3_hybrid_risk",
-        "gp_riccati",
-        "legacy_n0",
-        "rank_ls",
-        "baseline_ols",
-    ]
     runs_1x = runs_by_cm["1x"]
     max_curve_val = 1.0
-    for pname in order:
+    for pname, (lw, _, ls, zo) in LINE_STYLES.items():
         if pname not in eq_curves["series"]:
             continue
         vals = np.asarray(eq_curves["series"][pname], dtype=np.float64)
         max_curve_val = max(max_curve_val, float(np.max(vals)))
         all_sr = runs_1x[pname]["all"]["net_sharpe"]
         oos_sr = runs_1x[pname]["oos"]["net_sharpe"]
-        if pname == "premia_v2_full":
-            lw, ls, zo = 2.3, "-", 5
-        elif pname == "premia_v3_hybrid_risk":
-            lw, ls, zo = 1.85, "-.", 6
-        elif pname == "gp_riccati":
-            lw, ls, zo = 1.9, "-", 5
-        elif pname == "legacy_n0":
-            lw, ls, zo = 1.5, "-", 3
-        elif pname == "rank_ls":
-            lw, ls, zo = 1.15, "--", 2
-        else:
-            lw, ls, zo = 1.1, ":", 2
         ax1.plot(
             dates,
             vals,
@@ -242,8 +226,6 @@ def plot_kf49_equity_and_ablation(
         color="#B45309",
     )
     ax1.legend(loc="lower right", fontsize=7.3, framealpha=0.95)
-    ax1.spines["top"].set_visible(False)
-    ax1.spines["right"].set_visible(False)
 
     # Panel B: Component ablation on KF49 (Dev+Val vs Locked OOS Net Sharpe)
     ablation_order = [
@@ -290,13 +272,8 @@ def plot_kf49_equity_and_ablation(
     ax2.set_title("B. Component Ablation & v0.3 Extensions: Dev+Val vs OOS")
     ax2.grid(True, axis="x", alpha=0.8)
     ax2.legend(loc="lower right", fontsize=8.0, framealpha=0.95)
-    ax2.spines["top"].set_visible(False)
-    ax2.spines["right"].set_visible(False)
 
-    fig.tight_layout()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, dpi=130, bbox_inches="tight")
-    plt.close(fig)
+    _save(fig, out_path)
 
 
 def plot_us_equities_oos_and_costs(
@@ -318,34 +295,14 @@ def plot_us_equities_oos_and_costs(
 
     _shade_splits(ax1, "2019-01-01", "2022-01-01", eq_curves["dates"][-1])
 
-    order = [
-        "premia_v2_full",
-        "premia_v3_hybrid_risk",
-        "gp_riccati",
-        "legacy_n0",
-        "rank_ls",
-        "baseline_ols",
-    ]
     runs_1x = eq_runs["1x"]
-    for pname in order:
+    for pname, (_, lw, ls, zo) in LINE_STYLES.items():
         if pname not in eq_curves["series"]:
             continue
         vals = np.asarray(eq_curves["series"][pname], dtype=np.float64)
         all_sr = runs_1x[pname]["all"]["net_sharpe"]
         oos_sr = runs_1x[pname]["oos"]["net_sharpe"]
         beta = runs_1x[pname]["all"]["realized_beta"]
-        if pname == "premia_v2_full":
-            lw, ls, zo = 2.2, "-", 5
-        elif pname == "premia_v3_hybrid_risk":
-            lw, ls, zo = 1.85, "-.", 6
-        elif pname == "gp_riccati":
-            lw, ls, zo = 1.9, "-", 5
-        elif pname == "legacy_n0":
-            lw, ls, zo = 1.6, "-", 3
-        elif pname == "rank_ls":
-            lw, ls, zo = 1.15, "--", 2
-        else:
-            lw, ls, zo = 1.1, ":", 2
         ax1.plot(
             dates,
             vals,
@@ -395,8 +352,6 @@ def plot_us_equities_oos_and_costs(
         color="#B45309",
     )
     ax1.legend(loc="upper left", fontsize=7.0, framealpha=0.95)
-    ax1.spines["top"].set_visible(False)
-    ax1.spines["right"].set_visible(False)
 
     # Panel B: Fee-stress curve (1x, 2x, 3x) on BOTH real panels (full history)
     xs = [1.0, 2.0, 3.0]
@@ -408,16 +363,9 @@ def plot_us_equities_oos_and_costs(
         "legacy_n0": "Legacy N0",
         "rank_ls": "Rank L/S",
     }
-    stress_pols = (
-        "premia_v2_full",
-        "premia_v3_hybrid_risk",
-        "gp_riccati",
-        "legacy_n0",
-        "rank_ls",
-    )
     # Plot KF49 first (circles) then US Eq (squares) so ncol=2 forms 2 clean columns
     v3_set = ("premia_v3_hybrid_risk", "gp_riccati")
-    for pname in stress_pols:
+    for pname in short_lbl:
         if pname in kf_runs["1x"]:
             ys_kf = [kf_runs[ck][pname]["all"]["net_sharpe"] for ck in cm_keys]
             lw = 2.1 if pname == "premia_v2_full" else (1.7 if pname in v3_set else 1.35)
@@ -432,7 +380,7 @@ def plot_us_equities_oos_and_costs(
                 color=COLORS[pname],
                 label=f"{short_lbl[pname]} — KF49 (50y)",
             )
-    for pname in stress_pols:
+    for pname in short_lbl:
         if pname in eq_runs["1x"]:
             ys_eq = [eq_runs[ck][pname]["all"]["net_sharpe"] for ck in cm_keys]
             lw = 1.9 if pname == "premia_v2_full" else (1.6 if pname in v3_set else 1.25)
@@ -457,13 +405,8 @@ def plot_us_equities_oos_and_costs(
     ax2.set_title("B. Cost-Stress Resilience (1x / 2x / 3x One-Way Costs)")
     ax2.grid(True, alpha=0.8)
     ax2.legend(loc="lower left", fontsize=6.9, ncol=2, columnspacing=0.9, framealpha=0.95)
-    ax2.spines["top"].set_visible(False)
-    ax2.spines["right"].set_visible(False)
 
-    fig.tight_layout()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, dpi=130, bbox_inches="tight")
-    plt.close(fig)
+    _save(fig, out_path)
 
 
 def plot_synthetic_stress_suite(
@@ -495,18 +438,7 @@ def plot_synthetic_stress_suite(
         ("crisis_high_cost", "Crisis +\n3x Cost"),
         ("legacy_toy", "Legacy Toy\n(20 seeds)"),
     ]
-    pols = [
-        p
-        for p in (
-            "premia_v2_full",
-            "premia_v3_hybrid_risk",
-            "gp_riccati",
-            "legacy_n0",
-            "rank_ls",
-            "baseline_ols",
-        )
-        if p in toy
-    ]
+    pols = [p for p in LINE_STYLES if p in toy]
     x = np.arange(len(scen_keys))
     w = 0.80 / len(pols)
 
@@ -542,8 +474,6 @@ def plot_synthetic_stress_suite(
     ax1.set_title("A. Multi-Regime Synthetic Stress Suite & 20-Seed Legacy Toy")
     ax1.grid(True, axis="y", alpha=0.8)
     ax1.legend(loc="upper right", fontsize=7.4, ncol=2, framealpha=0.95)
-    ax1.spines["top"].set_visible(False)
-    ax1.spines["right"].set_visible(False)
 
     # Panel B: pure_null zero-signal control — Fee Burn (bps/yr) & Max Drawdown (%)
     null_pols = [
@@ -586,30 +516,14 @@ def plot_synthetic_stress_suite(
     ax2.set_xlabel("Annualized Fee Drag Under Pure White-Noise Null (bps / yr)")
     ax2.set_title("B. Zero-Signal Null Control (Lower Is Better)")
     ax2.grid(True, axis="x", alpha=0.8)
-    ax2.spines["top"].set_visible(False)
-    ax2.spines["right"].set_visible(False)
 
-    fig.tight_layout()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, dpi=130, bbox_inches="tight")
-    plt.close(fig)
+    _save(fig, out_path)
 
 
 def plot_capacity_curve_and_impact(v3_summary: dict[str, Any], out_path: Path) -> None:
     """Figure 4 (v0.3): Real US Equities Net Sharpe vs AUM & Dollar P&L / Cost breakdown."""
     cap = v3_summary["experiments"]["capacity"]
     pols = cap["policies"]
-    order = [
-        p
-        for p in (
-            "premia_v3_impact_aware",
-            "premia_v3_full",
-            "gp_riccati",
-            "premia_v2_full",
-            "legacy_n0",
-        )
-        if p in pols
-    ]
     cap_labels = {
         "premia_v3_impact_aware": "Premia v3 (AC 3/2 + 2% ADV)",
         "premia_v3_full": "Premia v3 Full (PCA + AC)",
@@ -634,84 +548,58 @@ def plot_capacity_curve_and_impact(v3_summary: dict[str, Any], out_path: Path) -
         )
 
         # Panel A: Net Sharpe vs AUM (log scale, $1M..$1B)
-        for pname in order:
-            curve = pols[pname]["all"]["curve"]
-            nz = [pt for pt in curve if pt["aum_millions"] >= 1.0]
+        # Panel B: Annual Net Dollar P&L ($M/yr) vs AUM
+        for pname, label in cap_labels.items():
+            if pname not in pols:
+                continue
+            row = pols[pname]["all"]
+            nz = [pt for pt in row["curve"] if pt["aum_millions"] >= 1.0]
             xs = [pt["aum_millions"] for pt in nz]
-            ys = [pt["net_sharpe"] for pt in nz]
-            sr0 = pols[pname]["all"]["zero_aum_net_sharpe"]
-            a50 = pols[pname]["all"]["aum_50pct_sr_millions"]
-            a50_str = f"A50={_fmt_aum(a50)}" if a50 is not None else "A50>$1B"
             is_v3 = pname in ("premia_v3_impact_aware", "premia_v3_full", "gp_riccati")
-            lw = 2.3 if is_v3 else 1.7
-            ls = "-" if is_v3 else "--"
+            style = {
+                "color": cap_colors[pname],
+                "markersize": 4.5,
+                "linewidth": 2.3 if is_v3 else 1.7,
+                "linestyle": "-" if is_v3 else "--",
+            }
+            a50 = row["aum_50pct_sr_millions"]
+            a50_str = f"A50={_fmt_aum(a50)}" if a50 is not None else "A50>$1B"
             ax1.plot(
                 xs,
-                ys,
+                [pt["net_sharpe"] for pt in nz],
                 marker="o",
-                markersize=4.5,
-                linewidth=lw,
-                linestyle=ls,
-                color=cap_colors[pname],
-                label=f"{cap_labels[pname]} (SR0 {sr0:+.2f}, {a50_str})",
+                label=f"{label} (SR0 {row['zero_aum_net_sharpe']:+.2f}, {a50_str})",
+                **style,
+            )
+            peak_m, peak_a = row["peak_ann_dollar_pnl_millions"], row["peak_pnl_aum_millions"]
+            ax2.plot(
+                xs,
+                [pt["ann_dollar_pnl_millions"] for pt in nz],
+                marker="s",
+                label=f"{label} (Peak ${peak_m:.2f}M/yr @ {_fmt_aum(peak_a)})",
+                **style,
             )
 
-        ax1.axhline(0.0, color="#374151", linewidth=0.9, linestyle=":")
-        ax1.set_xscale("log")
-        ax1.set_xticks([1, 10, 25, 50, 100, 250, 500, 1000])
-        ax1.get_xaxis().set_major_formatter(
-            matplotlib.ticker.FuncFormatter(lambda v, _: f"${int(v)}M" if v < 1000 else "$1B")
-        )
+        for ax in (ax1, ax2):
+            ax.axhline(0.0, color="#374151", linewidth=0.9, linestyle=":")
+            ax.set_xscale("log")
+            ax.set_xticks([1, 10, 25, 50, 100, 250, 500, 1000])
+            ax.get_xaxis().set_major_formatter(
+                matplotlib.ticker.FuncFormatter(lambda v, _: f"${int(v)}M" if v < 1000 else "$1B")
+            )
+            ax.grid(True, which="major", alpha=0.8)
         ax1.set_ylim(-0.07, 0.98)
         ax1.set_xlabel("Assets Under Management (USD, log scale; Almgren-Chriss Y = 0.5)")
         ax1.set_ylabel("Annualized Net Sharpe Ratio (2010–2025)")
         ax1.set_title("A. Almgren–Chriss Capacity Curve (180 US Equities, 2010–2025)")
-        ax1.grid(True, which="major", alpha=0.8)
         ax1.legend(loc="lower left", fontsize=7.6, framealpha=0.95)
-        ax1.spines["top"].set_visible(False)
-        ax1.spines["right"].set_visible(False)
-
-        # Panel B: Annual Net Dollar P&L ($M/yr) vs AUM
-        for pname in order:
-            curve = pols[pname]["all"]["curve"]
-            nz = [pt for pt in curve if pt["aum_millions"] >= 1.0]
-            xs = [pt["aum_millions"] for pt in nz]
-            pnls = [pt["ann_dollar_pnl_millions"] for pt in nz]
-            peak_m = pols[pname]["all"]["peak_ann_dollar_pnl_millions"]
-            peak_a = pols[pname]["all"]["peak_pnl_aum_millions"]
-            is_v3 = pname in ("premia_v3_impact_aware", "premia_v3_full", "gp_riccati")
-            lw = 2.3 if is_v3 else 1.7
-            ls = "-" if is_v3 else "--"
-            ax2.plot(
-                xs,
-                pnls,
-                marker="s",
-                markersize=4.5,
-                linewidth=lw,
-                linestyle=ls,
-                color=cap_colors[pname],
-                label=f"{cap_labels[pname]} (Peak ${peak_m:.2f}M/yr @ {_fmt_aum(peak_a)})",
-            )
-
-        ax2.axhline(0.0, color="#374151", linewidth=0.9, linestyle=":")
-        ax2.set_xscale("log")
-        ax2.set_xticks([1, 10, 25, 50, 100, 250, 500, 1000])
-        ax2.get_xaxis().set_major_formatter(
-            matplotlib.ticker.FuncFormatter(lambda v, _: f"${int(v)}M" if v < 1000 else "$1B")
-        )
         ax2.set_ylim(-0.8, 10.7)
         ax2.set_xlabel("Assets Under Management (USD, log scale)")
         ax2.set_ylabel("Annualized Net Dollar P&L ($M / year)")
         ax2.set_title("B. Dollar Capacity Envelope (Net P&L After Spread + Impact)")
-        ax2.grid(True, which="major", alpha=0.8)
         ax2.legend(loc="upper left", fontsize=7.5, framealpha=0.95)
-        ax2.spines["top"].set_visible(False)
-        ax2.spines["right"].set_visible(False)
 
-        fig.tight_layout()
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(out_path, dpi=130, bbox_inches="tight")
-        plt.close(fig)
+        _save(fig, out_path)
 
 
 def plot_hybrid_risk_and_gp_riccati(v3_summary: dict[str, Any], out_path: Path) -> None:
@@ -726,36 +614,23 @@ def plot_hybrid_risk_and_gp_riccati(v3_summary: dict[str, Any], out_path: Path) 
 
         # Panel A: Ex-Ante Volatility Calibration (Realized/Predicted Vol Ratio, ideal = 1.0)
         k_pols = ["hybrid_pca_k0", "hybrid_pca_k3", "hybrid_pca_k5"]
-        groups = [
-            (
-                "US Eq\n(16y)",
-                lambda p: hyb["us_equities"]["runs"][p]["all"]["risk_calibration"]["vol_ratio"],
-            ),
-            (
-                "US Eq\n(OOS)",
-                lambda p: hyb["us_equities"]["runs"][p]["oos"]["risk_calibration"]["vol_ratio"],
-            ),
-            (
-                "KF49\n(50y)",
-                lambda p: hyb["kf49"]["runs"][p]["all"]["risk_calibration"]["vol_ratio"],
-            ),
-            (
-                "Synth:\nLinear",
-                lambda p: hyb["synthetic_fresh"]["stationary_linear_factor"][p]["risk_calibration"][
-                    "vol_ratio_mean"
-                ],
-            ),
-            (
-                "Synth:\nNull",
-                lambda p: hyb["synthetic_fresh"]["pure_null"][p]["risk_calibration"][
-                    "vol_ratio_mean"
-                ],
-            ),
-        ]
+        groups = {
+            "US Eq\n(16y)": ("us_equities", "all"),
+            "US Eq\n(OOS)": ("us_equities", "oos"),
+            "KF49\n(50y)": ("kf49", "all"),
+            "Synth:\nLinear": ("synthetic_fresh", "stationary_linear_factor"),
+            "Synth:\nNull": ("synthetic_fresh", "pure_null"),
+        }
+
+        def _vol_ratio(source: str, key: str, policy: str) -> float:
+            if source == "synthetic_fresh":
+                return hyb[source][key][policy]["risk_calibration"]["vol_ratio_mean"]
+            return hyb[source]["runs"][policy][key]["risk_calibration"]["vol_ratio"]
+
         x = np.arange(len(groups))
         w = 0.25
         for j, kp in enumerate(k_pols):
-            vals = [fn(kp) for _, fn in groups]
+            vals = [_vol_ratio(*where, kp) for where in groups.values()]
             offset = (j - 1) * w
             bars = ax1.bar(
                 x + offset,
@@ -786,41 +661,31 @@ def plot_hybrid_risk_and_gp_riccati(v3_summary: dict[str, Any], out_path: Path) 
             label="Ideal Calibration (1.00)",
         )
         ax1.set_xticks(x)
-        ax1.set_xticklabels([g for g, _ in groups], fontsize=8.4)
+        ax1.set_xticklabels(groups, fontsize=8.4)
         ax1.set_ylabel("Realized / Ex-Ante Volatility Ratio  std(r / sigma_hat)")
         ax1.set_title("A. Hybrid Fundamental + Residual PCA Risk Calibration")
         ax1.set_ylim(0.85, 1.15)
         ax1.grid(True, axis="y", alpha=0.8)
         ax1.legend(loc="upper right", fontsize=7.5, framealpha=0.95)
-        ax1.spines["top"].set_visible(False)
-        ax1.spines["right"].set_visible(False)
 
         # Panel B: Multi-Period GP Riccati vs Myopic L1 Convex QP (1x & 3x spread costs + Synth)
-        comp_labels = [
-            "US Eq\n(16y 1x)",
-            "US Eq\n(16y 3x)",
-            "KF49\n(50y 1x)",
-            "KF49\n(50y 3x)",
-            "Synth\nLinear",
-            "Synth\nCrisis 3x",
-        ]
-        qp_vals = [
-            gp["us_equities"]["runs"]["1x"]["premia_v2_full"]["all"]["net_sharpe"],
-            gp["us_equities"]["runs"]["3x"]["premia_v2_full"]["all"]["net_sharpe"],
-            gp["kf49"]["runs"]["1x"]["premia_v2_full"]["all"]["net_sharpe"],
-            gp["kf49"]["runs"]["3x"]["premia_v2_full"]["all"]["net_sharpe"],
-            gp["synthetic_fresh"]["stationary_linear_factor"]["premia_v2_full"]["net_sharpe_mean"],
-            gp["synthetic_fresh"]["crisis_high_cost"]["premia_v2_full"]["net_sharpe_mean"],
-        ]
-        gp_vals = [
-            gp["us_equities"]["runs"]["1x"]["gp_riccati"]["all"]["net_sharpe"],
-            gp["us_equities"]["runs"]["3x"]["gp_riccati"]["all"]["net_sharpe"],
-            gp["kf49"]["runs"]["1x"]["gp_riccati"]["all"]["net_sharpe"],
-            gp["kf49"]["runs"]["3x"]["gp_riccati"]["all"]["net_sharpe"],
-            gp["synthetic_fresh"]["stationary_linear_factor"]["gp_riccati"]["net_sharpe_mean"],
-            gp["synthetic_fresh"]["crisis_high_cost"]["gp_riccati"]["net_sharpe_mean"],
-        ]
-        x2 = np.arange(len(comp_labels))
+        comps = {
+            "US Eq\n(16y 1x)": ("us_equities", "1x"),
+            "US Eq\n(16y 3x)": ("us_equities", "3x"),
+            "KF49\n(50y 1x)": ("kf49", "1x"),
+            "KF49\n(50y 3x)": ("kf49", "3x"),
+            "Synth\nLinear": ("synthetic_fresh", "stationary_linear_factor"),
+            "Synth\nCrisis 3x": ("synthetic_fresh", "crisis_high_cost"),
+        }
+
+        def _net_sharpe(source: str, key: str, policy: str) -> float:
+            if source == "synthetic_fresh":
+                return gp[source][key][policy]["net_sharpe_mean"]
+            return gp[source]["runs"][key][policy]["all"]["net_sharpe"]
+
+        qp_vals = [_net_sharpe(*where, "premia_v2_full") for where in comps.values()]
+        gp_vals = [_net_sharpe(*where, "gp_riccati") for where in comps.values()]
+        x2 = np.arange(len(comps))
         w2 = 0.35
         b1 = ax2.bar(
             x2 - w2 / 2,
@@ -852,19 +717,14 @@ def plot_hybrid_risk_and_gp_riccati(v3_summary: dict[str, Any], out_path: Path) 
                 )
         ax2.axhline(0.0, color="#374151", linewidth=0.9)
         ax2.set_xticks(x2)
-        ax2.set_xticklabels(comp_labels, fontsize=8.3)
+        ax2.set_xticklabels(comps, fontsize=8.3)
         ax2.set_ylim(0.0, max(max(qp_vals), max(gp_vals)) * 1.15)
         ax2.set_ylabel("Annualized Net Sharpe Ratio (Proportional Spread Costs)")
         ax2.set_title("B. Multi-Period GP Riccati vs Single-Period L1 Convex QP")
         ax2.grid(True, axis="y", alpha=0.8)
         ax2.legend(loc="upper left", fontsize=7.8, framealpha=0.95)
-        ax2.spines["top"].set_visible(False)
-        ax2.spines["right"].set_visible(False)
 
-        fig.tight_layout()
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(out_path, dpi=130, bbox_inches="tight")
-        plt.close(fig)
+        _save(fig, out_path)
 
 
 def main(argv: list[str] | None = None) -> int:

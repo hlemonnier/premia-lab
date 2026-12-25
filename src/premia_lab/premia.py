@@ -1,17 +1,10 @@
 """Unified precision-weighted Fama-MacBeth premia estimation with Empirical Bayes shrinkage.
 
-Key upgrades over legacy N0:
-- Single unified causal streaming estimator supporting ``gls`` (exact Woodbury
-  precision with intercept profiling), ``wls`` (inverse specific variance), and
-  ``ols`` (unweighted) modes for transparent ablations.
-- Reuses the single-pass causal risk series (no redundant recomputation and no
-  hardcoded ``13`` feature assumption).
-- Fama-MacBeth sandwich covariance + multivariate James-Stein / Empirical Bayes
-  SNR shrinkage, preventing noise trading under zero-signal regimes while
-  preserving genuine cross-sectional premia.
-- Tracks causal per-feature cross-sectional persistence ``phi_k`` for
-  Garleanu-Pedersen (2013) cost-aware decay weighting at rebalance time.
-- Smooth warmup ramp (no abrupt regime jumps at fixed magic dates).
+Daily cross-sectional regressions (``gls`` with the factor risk model, ``wls`` with specific
+variances, or ``ols``) feed EWMA normal equations. Their solution is shrunk according to its
+Fama-MacBeth sandwich covariance (James-Stein and per-factor Empirical Bayes) and ramped in
+after ``min_training_days``. The persistence ``phi_k`` of each feature is estimated for the
+cost-aware weighting at rebalance time. Row ``t`` uses only observations before ``t``.
 """
 from __future__ import annotations
 
@@ -21,7 +14,7 @@ import numpy as np
 
 from .config import PremiaConfig
 from .risk import RiskSeries
-from .transforms import DAY_CHUNK, build_daily_designs, ewma_sums
+from .transforms import DAY_CHUNK, ewma_sums
 
 
 @dataclass
@@ -176,14 +169,13 @@ def _feature_persistence(designs: np.ndarray, cfg: PremiaConfig) -> np.ndarray:
 
 def run_premia_model(
     returns: np.ndarray,
-    characteristics: np.ndarray,
     betas: np.ndarray,
     market: np.ndarray,
     risk_series: RiskSeries,
     cfg: PremiaConfig,
     *,
-    alpha_designs: np.ndarray | None = None,
-    risk_designs: np.ndarray | None = None,
+    alpha_designs: np.ndarray,
+    risk_designs: np.ndarray,
 ) -> PremiaSeries:
     """Run the strictly causal Fama-MacBeth premia estimator.
 
@@ -192,10 +184,8 @@ def run_premia_model(
     """
     observed = np.isfinite(returns)
     R = np.where(observed, np.asarray(returns, dtype=np.float64), 0.0)
-    X = np.asarray(characteristics, dtype=np.float64)
     T, N = R.shape
-    K = X.shape[2]
-    P = (2 * K if cfg.include_quadratic else K) + (1 if cfg.include_beta_in_alpha else 0)
+    P = alpha_designs.shape[2]
 
     expected_returns = np.zeros((T, N), dtype=np.float64)
     premia = np.zeros((T, P), dtype=np.float64)
@@ -214,10 +204,6 @@ def run_premia_model(
 
     is_ols = cfg.estimator_mode == "ols"
     is_gls = cfg.estimator_mode == "gls"
-    if alpha_designs is None:
-        alpha_designs = build_daily_designs(X, betas, cfg, include_beta=cfg.include_beta_in_alpha)
-    if risk_designs is None and is_gls:
-        risk_designs = build_daily_designs(X, betas, cfg, include_beta=cfg.include_beta_in_risk)
 
     feature_persistence = _feature_persistence(alpha_designs, cfg)
     y = R - betas * market[:, None]

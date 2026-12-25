@@ -1,9 +1,4 @@
-"""Composable, strictly causal quantitative equity policy (premia_lab v2).
-
-Replaces legacy N0's 4-level inheritance stack, shadow books, hardcoded 5%
-market sleeve, and risk-payload smuggling with a clean, flat pipeline:
-    transforms -> risk -> premia -> residuals -> convex allocator.
-"""
+"""Strictly causal equity policy: transforms -> risk -> premia -> residuals -> allocator."""
 from __future__ import annotations
 
 import math
@@ -135,8 +130,7 @@ def _ex_ante_neutral_vol(
     """Compute unconstrained neutral ex-ante daily volatility at base ``risk_aversion``.
 
     Uses fast Woodbury inversion of ``Sigma = diag(d) + M M'`` (``M = B L``) projected
-    onto the equality-neutral subspace ``C' w = 0``. Completely stateless (no
-    shadow virtual portfolio).
+    onto the equality-neutral subspace ``C' w = 0``.
     """
     n = mu.size
     if float(np.linalg.norm(mu)) <= 1e-15:
@@ -347,12 +341,9 @@ class PremiaPolicy:
         betas, raw_betas, market = compute_causal_betas(R, cfg)
         risk_designs, alpha_designs = _precompute_designs(X, betas, cfg)
 
-        risk_series = run_risk_model(
-            R, X, betas, market, cfg, risk_designs=risk_designs
-        )
+        risk_series = run_risk_model(R, betas, market, cfg, risk_designs=risk_designs)
         premia_series = run_premia_model(
             R,
-            X,
             betas,
             market,
             risk_series,
@@ -361,8 +352,6 @@ class PremiaPolicy:
             risk_designs=risk_designs,
         )
         residual_series = run_residual_model(
-            X,
-            betas,
             risk_series,
             premia_series.expected_returns,
             cfg,
@@ -605,32 +594,3 @@ class PremiaPolicy:
         info["ex_ante_vol"] = math.sqrt(ex_ante_var)
         self.last_allocator_info = info
         return w
-
-    def weights_for_day(
-        self,
-        step_idx: int,
-        forecast_bundle: ForecastResult,
-        history_returns: np.ndarray,
-        history_characteristics: np.ndarray,
-        held_positions: np.ndarray,
-        costs: np.ndarray | float,
-        quad_impact: np.ndarray | float = 0.0,
-        adv: np.ndarray | None = None,
-        sigma: np.ndarray | None = None,
-        aum: float = 0.0,
-        impact_coeff: float | None = None,
-    ) -> np.ndarray:
-        """Alias for :meth:`rebalance`."""
-        return self.rebalance(
-            step_idx,
-            forecast_bundle,
-            history_returns,
-            history_characteristics,
-            held_positions,
-            costs,
-            quad_impact=quad_impact,
-            adv=adv,
-            sigma=sigma,
-            aum=aum,
-            impact_coeff=impact_coeff,
-        )

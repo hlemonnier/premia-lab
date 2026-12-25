@@ -42,8 +42,6 @@ SYNTHETIC_SCENARIOS: tuple[str, ...] = (
 class SyntheticPanel:
     """Synthetic market panel with exact ground-truth diagnostics."""
 
-    name: str
-    seed: int
     returns: np.ndarray  # (T, N)
     characteristics: np.ndarray  # (T, N, K)
     costs: np.ndarray  # (N,)
@@ -145,7 +143,6 @@ def generate_synthetic_scenario(
     # Orthogonalize loadings to true_betas so factor risk is strictly residual to market
     proj = (true_betas @ loadings) / float(true_betas @ true_betas)
     loadings = loadings - np.outer(true_betas, proj)
-    # Normalize each stock's factor loading energy
     loadings = loadings / np.maximum(np.linalg.norm(loadings, axis=1, keepdims=True), 1e-8)
 
     # Cross-sectionally heterogeneous base idiosyncratic vols (~18% to ~42% ann, median ~27%)
@@ -238,8 +235,6 @@ def generate_synthetic_scenario(
                 curv = quad_centered @ np.array([-0.00028, -0.00020, -0.00018], dtype=np.float64)
                 ar_rev = -0.065 * prev_idio
                 alpha_t = lin + curv + ar_rev
-            elif scenario == "pure_null":
-                alpha_t = np.zeros(stocks, dtype=np.float64)
 
         # Center alpha_t cross-sectionally so alpha is purely cross-sectional stock selection
         alpha_t = alpha_t - alpha_t.mean()
@@ -250,12 +245,11 @@ def generate_synthetic_scenario(
         returns[t] = np.clip(alpha_t + sys_ret + idio_t, -0.60, 0.80)
         prev_idio = idio_t
 
-    # Compute exact oracle diagnostics (gross cross-sectional IC & signal R^2)
+    # Compute exact oracle diagnostics (gross cross-sectional IC & Sharpe)
     alpha_flat = true_alpha[1:]
     ret_flat = returns[1:]
     if scenario == "pure_null":
         mean_ic = 0.0
-        sig_r2 = 0.0
         oracle_gross_sr = 0.0
     else:
         ics = [
@@ -264,7 +258,6 @@ def generate_synthetic_scenario(
             if np.std(alpha_flat[t]) > 1e-12
         ]
         mean_ic = float(np.mean(ics))
-        sig_r2 = float(np.var(alpha_flat) / max(np.var(ret_flat), 1e-12))
         # Theoretical zero-cost dollar/beta-neutral oracle gross Sharpe (w ~ alpha / var)
         oracle_rets = []
         inv_v = 1.0 / (stock_idio_vol**2)
@@ -280,11 +273,8 @@ def generate_synthetic_scenario(
         ora = np.asarray(oracle_rets, dtype=np.float64)
         oracle_gross_sr = float(np.sqrt(252.0) * ora.mean() / max(ora.std(ddof=0), 1e-12))
 
-    # Equal-weight panel market
     ew_market = returns.mean(axis=1)
     return SyntheticPanel(
-        name=scenario,
-        seed=seed,
         returns=returns,
         characteristics=x,
         costs=costs,
@@ -292,19 +282,8 @@ def generate_synthetic_scenario(
         true_betas=true_betas,
         true_alpha=true_alpha,
         metadata={
-            "scenario": scenario,
-            "seed": seed,
-            "days": days,
-            "stocks": stocks,
-            "n_features": n_features,
-            "n_factors": n_factors,
-            "true_beta_min": float(true_betas.min()),
-            "true_beta_max": float(true_betas.max()),
-            "cost_bps_min": float(costs.min() * 1e4),
             "cost_bps_median": float(np.median(costs) * 1e4),
-            "cost_bps_max": float(costs.max() * 1e4),
             "true_mean_ic": mean_ic,
-            "true_signal_r2": sig_r2,
             "oracle_gross_sharpe": oracle_gross_sr,
         },
     )
@@ -333,13 +312,10 @@ def generate_legacy_toy_panel(
         returns[t] += true_alpha[t]
     costs = np.linspace(0.0002, 0.0008, stocks)
     return SyntheticPanel(
-        name="legacy_toy",
-        seed=seed,
         returns=returns,
         characteristics=x,
         costs=costs,
         market_returns=returns.mean(axis=1),
         true_betas=np.ones(stocks, dtype=np.float64),
         true_alpha=true_alpha,
-        metadata={"scenario": "legacy_toy", "seed": seed, "days": days, "stocks": stocks},
     )

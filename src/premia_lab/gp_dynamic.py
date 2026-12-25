@@ -43,7 +43,7 @@ import math
 import numpy as np
 
 from .allocator import allocate_portfolio
-from .config import PremiaConfig, make_preset
+from .config import PremiaConfig
 from .policy import (
     ForecastResult,
     PremiaPolicy,
@@ -114,11 +114,11 @@ def gp_unconstrained_step(
         Exact multi-period optimal unconstrained portfolio ``(I - M_rate) h + M_rate aim``.
     aim : (N,)
         Exact multi-horizon discounted aim portfolio ``aim_t``.
-    G_inv_apply_factors : tuple/arrays via ``(Q, x_evals, inv_sqrt_lam, sqrt_lam)``
-        Returned as ``a_xx_diag`` (diagonal of continuation curvature ``rho * A_xx``)
-        for constrained Bellman projection.
+    a_xx_diag : (N,)
+        Diagonal of the continuation curvature ``rho * A_xx`` for the constrained projection.
     stats : dict
-        Diagnostic summary (mean trading rate, aim gross).
+        ``gp_trade_rate_mean``, ``gp_aim_gross`` and the eigenbasis arrays ``Q``,
+        ``inv_1px`` (``1 / (1 + x)``) and ``inv_sqrt_lam``.
     """
     Q, x_evals, inv_sqrt_lam, sqrt_lam = solve_gp_riccati(Sigma, lam_diag, gamma, rho)
 
@@ -222,14 +222,6 @@ class GarleanuPedersenPolicy(PremiaPolicy):
     ``w_t = (I - M_rate) h_t + M_rate * aim_t`` projected onto dollar/beta
     neutrality, box caps, ADV participation caps, and gross leverage limits.
     """
-
-    def __init__(self, config: PremiaConfig | None = None) -> None:
-        super().__init__(config)
-
-    @classmethod
-    def from_preset(cls, name: str = "premia_v2_full", **overrides) -> GarleanuPedersenPolicy:
-        """Construct a :class:`GarleanuPedersenPolicy` from a named preset."""
-        return cls(make_preset(name, **overrides))
 
     def rebalance(
         self,

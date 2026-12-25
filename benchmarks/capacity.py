@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import os
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from typing import Any, Callable
 
 import numpy as np
 
-from benchmarks.baselines import make_legacy_n0_baseline
 from benchmarks.data_loader import (
     MarketPanel,
     compute_causal_adv,
@@ -18,7 +16,8 @@ from benchmarks.data_loader import (
 )
 from benchmarks.features import build_equity_features, estimate_equity_costs
 from benchmarks.summary import dsr_trials
-from premia_lab.backtest import run_backtest, slice_result
+from premia_lab import GarleanuPedersenPolicy, PremiaPolicy, make_preset
+from premia_lab.backtest import LegacyN0Adapter, run_backtest, slice_result
 from premia_lab.metrics import capacity_summary, summarize_backtest
 
 DEFAULT_AUM_GRID: tuple[float, ...] = (
@@ -54,19 +53,11 @@ def adv_liquidity_stats(panel: MarketPanel, adv: np.ndarray) -> dict[str, dict[s
 def _make_v3_policy(pname: str) -> Any:
     """Instantiate a named policy cleanly inside main or spawned worker processes."""
     if pname == "legacy_n0":
-        return make_legacy_n0_baseline()
-
-    from premia_lab import PremiaPolicy, make_preset
+        return LegacyN0Adapter()
 
     if pname == "gp_riccati":
-        from premia_lab import GarleanuPedersenPolicy
-
         # impact_aware=True is a no-op at aum=0 (bit-exact with premia_v2_full)
         # and enforces the institutional 2% ADV cap when aum > 0.
-        return GarleanuPedersenPolicy(make_preset("premia_v3_impact_aware"))
-    if pname == "gp_riccati_impact":
-        from premia_lab import GarleanuPedersenPolicy
-
         return GarleanuPedersenPolicy(make_preset("premia_v3_impact_aware"))
     if pname.startswith("hybrid_pca_k"):
         k = int(pname.split("_k")[1])
@@ -81,9 +72,6 @@ def _capacity_policy_worker(
     split: str,
 ) -> tuple[str, dict[str, Any]]:
     """Worker: run one policy across the entire AUM grid, computing forecast once."""
-    for _k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
-        os.environ.setdefault(_k, "1")
-
     panel = load_us_equities_panel()
     characteristics = build_equity_features(panel)
     costs = estimate_equity_costs(panel)

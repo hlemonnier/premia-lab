@@ -6,15 +6,13 @@ Includes:
    cross-sectional rank long-short portfolio with EWMA turnover smoothing.
 3. ``RidgeDiagBaseline``: textbook causal pooled EWMA ridge (linear features) +
    diagonal idiosyncratic variance risk model + simple L1 no-trade shrinkage.
-4. ``LegacyN0Baseline``: optional wrapper around the legacy v1
-   ``benchmarks.legacy_n0.N0Policy`` (requires ``scikit-learn``).
+
+The legacy v1 policy is wrapped by :class:`premia_lab.backtest.LegacyN0Adapter`.
 """
 
 from __future__ import annotations
 
 import numpy as np
-
-from premia_lab.backtest import LegacyN0Adapter
 
 
 def _rolling_causal_beta(returns_history: np.ndarray, window: int = 252) -> np.ndarray:
@@ -64,8 +62,6 @@ def _project_dollar_beta_neutral(
 class EqualWeightMarketBaseline:
     """Passive equal-weight (1/N) benchmark across the panel universe."""
 
-    name: str = "equal_weight_market"
-
     def forecast(self, returns: np.ndarray, characteristics: np.ndarray) -> np.ndarray:
         return np.zeros_like(returns, dtype=np.float64)
 
@@ -92,19 +88,10 @@ class RankLongShortBaseline:
     to exact dollar + beta neutrality, and applies EWMA trade smoothing.
     """
 
-    name: str = "rank_ls_neutral"
-
-    def __init__(
-        self,
-        ic_halflife: float = 252.0,
-        trade_smoothing: float = 0.15,
-        gross_target: float = 1.0,
-        weight_cap: float = 0.05,
-    ) -> None:
-        self.ic_halflife = float(ic_halflife)
-        self.trade_smoothing = float(trade_smoothing)
-        self.gross_target = float(gross_target)
-        self.weight_cap = float(weight_cap)
+    ic_halflife: float = 252.0
+    trade_smoothing: float = 0.15
+    gross_target: float = 1.0
+    weight_cap: float = 0.05
 
     def forecast(self, returns: np.ndarray, characteristics: np.ndarray) -> np.ndarray:
         T, N, K = characteristics.shape
@@ -172,23 +159,12 @@ class RidgeDiagBaseline:
     without factor covariance, conditional vol, or residual overlays).
     """
 
-    name: str = "pooled_ridge_diag"
-
-    def __init__(
-        self,
-        halflife: float = 504.0,
-        ridge: float = 0.5,
-        risk_aversion: float = 2.0,
-        cost_horizon: float = 20.0,
-        gross_cap: float = 2.0,
-        weight_cap: float = 0.05,
-    ) -> None:
-        self.halflife = float(halflife)
-        self.ridge = float(ridge)
-        self.risk_aversion = float(risk_aversion)
-        self.cost_horizon = float(cost_horizon)
-        self.gross_cap = float(gross_cap)
-        self.weight_cap = float(weight_cap)
+    halflife: float = 504.0
+    ridge: float = 0.5
+    risk_aversion: float = 2.0
+    cost_horizon: float = 20.0
+    gross_cap: float = 2.0
+    weight_cap: float = 0.05
 
     def forecast(self, returns: np.ndarray, characteristics: np.ndarray) -> np.ndarray:
         T, N, K = characteristics.shape
@@ -248,7 +224,6 @@ class RidgeDiagBaseline:
         M_mat = (A.T * inv_gd[None, :]) @ A + 1e-12 * np.eye(2)
         M_inv = np.linalg.inv(M_mat)
 
-        w = held_positions.copy()
         for _ in range(25):
             grad = mu - A @ nu
             # argmax_w grad*w - 0.5*gamma_d*w^2 - kappa*|w - h|
@@ -266,8 +241,3 @@ class RidgeDiagBaseline:
         if gross > self.gross_cap:
             w = w * (self.gross_cap / gross)
         return w
-
-
-def make_legacy_n0_baseline() -> LegacyN0Adapter:
-    """Instantiate the legacy v1 N0 baseline (requires benchmarks.legacy_n0 + sklearn)."""
-    return LegacyN0Adapter()

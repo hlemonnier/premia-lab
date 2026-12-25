@@ -6,7 +6,6 @@ import math
 import numpy as np
 import pytest
 from scipy.linalg import solve_discrete_are
-from scipy.optimize import minimize
 
 from premia_lab import GarleanuPedersenPolicy, PremiaConfig, PremiaPolicy
 from premia_lab.allocator import allocate_portfolio
@@ -14,149 +13,9 @@ from premia_lab.backtest import run_backtest
 from premia_lab.gp_dynamic import gp_unconstrained_step, solve_gp_riccati
 from premia_lab.metrics import capacity_summary, risk_calibration_stats, summarize_backtest
 from premia_lab.policy import _feasible_trade_caps
-
-
-def _solve_v3_reference_scipy(
-    mu: np.ndarray,
-    held: np.ndarray,
-    d: np.ndarray,
-    B: np.ndarray,
-    L: np.ndarray,
-    beta: np.ndarray | None,
-    kappa: np.ndarray | float,
-    gamma: float,
-    cap: np.ndarray | float,
-    *,
-    gross_cap: float | None = None,
-    quad_impact: np.ndarray | float = 0.0,
-    sqrt_impact: np.ndarray | float = 0.0,
-    trade_cap: np.ndarray | float | None = None,
-    dollar_neutral: bool = True,
-    net_target: float = 0.0,
-    beta_neutral: bool = True,
-    beta_target: float = 0.0,
-) -> tuple[np.ndarray, float]:
-    """Smooth C^1 epigraph SLSQP reference including exact 3/2-power AC impact and trade_cap."""
-    n = mu.size
-    k_v = np.broadcast_to(np.asarray(kappa, dtype=np.float64), (n,)).copy()
-    c2_v = np.broadcast_to(np.asarray(quad_impact, dtype=np.float64), (n,)).copy()
-    eta_v = np.broadcast_to(np.asarray(sqrt_impact, dtype=np.float64), (n,)).copy()
-    cap_v = np.broadcast_to(np.asarray(cap, dtype=np.float64), (n,)).copy()
-    if trade_cap is None:
-        lo_v = -cap_v
-        hi_v = cap_v
-    else:
-        tc_v = np.broadcast_to(np.asarray(trade_cap, dtype=np.float64), (n,)).copy()
-        lo_raw = np.maximum(-cap_v, held - tc_v)
-        hi_raw = np.minimum(cap_v, held + tc_v)
-        snap = np.clip(held, -cap_v, cap_v)
-        lo_v = np.where(lo_raw <= hi_raw, lo_raw, snap)
-        hi_v = np.where(lo_raw <= hi_raw, hi_raw, snap)
-
-    M = B @ L
-    Sigma = np.diag(d) + M @ M.T
-
-    # Decision vector x = [w (n), t (n), u (n)] where t >= |w - h|, u >= |w|
-    # Note: t^{3/2} is C^1 smooth on t >= 0 with derivative 1.5 * sqrt(t).
-    def obj(x: np.ndarray) -> float:
-        w = x[:n]
-        t = np.maximum(x[n : 2 * n], 0.0)
-        diff = w - held
-        return float(
-            -(mu @ w)
-            + 0.5 * gamma * float(w @ (Sigma @ w))
-            + float(k_v @ t)
-            + float(eta_v @ (t * np.sqrt(t)))
-            + 0.5 * float((c2_v * diff) @ diff)
-        )
-
-    def grad(x: np.ndarray) -> np.ndarray:
-        w = x[:n]
-        t = np.maximum(x[n : 2 * n], 0.0)
-        g = np.zeros(3 * n, dtype=np.float64)
-        g[:n] = -mu + gamma * (Sigma @ w) + c2_v * (w - held)
-        g[n : 2 * n] = k_v + 1.5 * eta_v * np.sqrt(t)
-        return g
-
-    eye_n = np.eye(n, dtype=np.float64)
-    zeros_n = np.zeros((n, n), dtype=np.float64)
-    A_ineq = np.vstack(
-        [
-            np.hstack([-eye_n, eye_n, zeros_n]),
-            np.hstack([eye_n, eye_n, zeros_n]),
-            np.hstack([-eye_n, zeros_n, eye_n]),
-            np.hstack([eye_n, zeros_n, eye_n]),
-        ]
-    )
-    b_ineq = np.concatenate([held, -held, np.zeros(n), np.zeros(n)])
-    if gross_cap is not None:
-        g_row = np.zeros((1, 3 * n), dtype=np.float64)
-        g_row[0, 2 * n :] = -1.0
-        A_ineq = np.vstack([A_ineq, g_row])
-        b_ineq = np.concatenate([b_ineq, [float(gross_cap)]])
-
-    constraints: list[dict] = [
-        {
-            "type": "ineq",
-            "fun": lambda x, A=A_ineq, b=b_ineq: A @ x + b,
-            "jac": lambda x, A=A_ineq: A,
-        }
-    ]
-    eq_rows: list[np.ndarray] = []
-    eq_rhs: list[float] = []
-    if dollar_neutral:
-        row = np.zeros(3 * n, dtype=np.float64)
-        row[:n] = 1.0
-        eq_rows.append(row)
-        eq_rhs.append(float(net_target))
-    if beta_neutral and beta is not None:
-        row = np.zeros(3 * n, dtype=np.float64)
-        row[:n] = beta
-        eq_rows.append(row)
-        eq_rhs.append(float(beta_target))
-    if eq_rows:
-        A_eq = np.vstack(eq_rows)
-        b_eq = np.asarray(eq_rhs, dtype=np.float64)
-        constraints.append(
-            {
-                "type": "eq",
-                "fun": lambda x, A=A_eq, b=b_eq: A @ x - b,
-                "jac": lambda x, A=A_eq: A,
-            }
-        )
-
-    bounds = (
-        [(float(lo), float(hi)) for lo, hi in zip(lo_v, hi_v)]
-        + [(0.0, None)] * n
-        + [(0.0, None)] * n
-    )
-    w0 = np.clip(held, lo_v, hi_v)
-    x0 = np.concatenate([w0, np.abs(w0 - held) + 1e-6, np.abs(w0) + 1e-6])
-    res = minimize(
-        obj,
-        x0,
-        jac=grad,
-        method="SLSQP",
-        bounds=bounds,
-        constraints=constraints,
-        options={"ftol": 1e-14, "maxiter": 1000},
-    )
-    assert res.success, f"SciPy reference failed: {res.message}"
-    w_ref = res.x[:n]
-    dw = np.abs(w_ref - held)
-    primal_ref = float(
-        mu @ w_ref
-        - 0.5 * gamma * float(w_ref @ (Sigma @ w_ref))
-        - float(k_v @ dw)
-        - float(eta_v @ (dw * np.sqrt(dw)))
-        - 0.5 * float((c2_v * (w_ref - held)) @ (w_ref - held))
-    )
-    return w_ref, primal_ref
-
-
-# ---------------------------------------------------------------------------
-# 1. Allocator v0.3: Exact 3/2-Power AC Impact + Per-Stock Quad + Trade Cap
-# ---------------------------------------------------------------------------
+from slsqp_reference import solve_reference_scipy
+from test_accounting import _ScriptedPolicy
+from test_robustness import _panel
 
 
 def test_allocator_v3_sqrt_impact_quad_trade_cap_matches_scipy() -> None:
@@ -174,46 +33,20 @@ def test_allocator_v3_sqrt_impact_quad_trade_cap_matches_scipy() -> None:
     sqrt_impact = rng.uniform(0.004, 0.02, size=n)
     trade_cap = rng.uniform(0.008, 0.025, size=n)
 
+    options = {
+        "kappa": kappa,
+        "gamma": 30.0,
+        "cap": 0.06,
+        "gross_cap": 0.22,
+        "quad_impact": quad_impact,
+        "sqrt_impact": sqrt_impact,
+        "trade_cap": trade_cap,
+        "net_target": 0.04,
+        "beta_target": 0.06,
+    }
     info: dict = {}
-    w = allocate_portfolio(
-        mu,
-        held,
-        d,
-        B,
-        L,
-        beta,
-        kappa=kappa,
-        gamma=30.0,
-        cap=0.06,
-        gross_cap=0.22,
-        quad_impact=quad_impact,
-        sqrt_impact=sqrt_impact,
-        trade_cap=trade_cap,
-        dollar_neutral=True,
-        net_target=0.04,
-        beta_neutral=True,
-        beta_target=0.06,
-        info=info,
-    )
-    w_ref, primal_ref = _solve_v3_reference_scipy(
-        mu,
-        held,
-        d,
-        B,
-        L,
-        beta,
-        kappa=kappa,
-        gamma=30.0,
-        cap=0.06,
-        gross_cap=0.22,
-        quad_impact=quad_impact,
-        sqrt_impact=sqrt_impact,
-        trade_cap=trade_cap,
-        dollar_neutral=True,
-        net_target=0.04,
-        beta_neutral=True,
-        beta_target=0.06,
-    )
+    w = allocate_portfolio(mu, held, d, B, L, beta, **options, info=info)
+    w_ref, primal_ref = solve_reference_scipy(mu, held, d, B, L, beta, **options)
 
     assert info["status"] == "ok"
     assert abs(info["gap"]) < 1e-10
@@ -247,40 +80,17 @@ def test_allocator_v3_drifted_out_of_box_and_zero_trade_cap_pinned_holdings() ->
     trade_cap[0] = 0.01  # h[0] - tc[0] = 0.08 > cap=0.05 => must snap cleanly to +0.05
     trade_cap[1] = 0.0  # pinned at exact -0.025
 
+    options = {
+        "kappa": 0.0002,
+        "gamma": 45.0,
+        "cap": 0.05,
+        "gross_cap": 0.50,
+        "sqrt_impact": 0.015,
+        "trade_cap": trade_cap,
+    }
     info: dict = {}
-    w = allocate_portfolio(
-        mu,
-        held,
-        d,
-        B,
-        L,
-        beta,
-        kappa=0.0002,
-        gamma=45.0,
-        cap=0.05,
-        gross_cap=0.50,
-        sqrt_impact=0.015,
-        trade_cap=trade_cap,
-        dollar_neutral=True,
-        net_target=0.0,
-        beta_neutral=True,
-        beta_target=0.0,
-        info=info,
-    )
-    w_ref, primal_ref = _solve_v3_reference_scipy(
-        mu,
-        held,
-        d,
-        B,
-        L,
-        beta,
-        kappa=0.0002,
-        gamma=45.0,
-        cap=0.05,
-        gross_cap=0.50,
-        sqrt_impact=0.015,
-        trade_cap=trade_cap,
-    )
+    w = allocate_portfolio(mu, held, d, B, L, beta, **options, info=info)
+    w_ref, primal_ref = solve_reference_scipy(mu, held, d, B, L, beta, **options)
 
     assert info["status"] == "ok"
     assert abs(w[0] - 0.05) < 1e-12
@@ -302,11 +112,6 @@ def test_allocator_v3_drifted_out_of_box_and_zero_trade_cap_pinned_holdings() ->
     for t_lo, t_hi in zip(turnovers[:-1], turnovers[1:]):
         assert t_hi <= t_lo + 1e-10
     assert turnovers[-1] < 0.5 * turnovers[0]
-
-
-# ---------------------------------------------------------------------------
-# 2. Risk v0.3: Hybrid Residual PCA / POET (MP/TW Null, Spike Recovery, Conservation)
-# ---------------------------------------------------------------------------
 
 
 def test_risk_v3_poet_pca_white_noise_zero_spikes_and_planted_recovery() -> None:
@@ -377,11 +182,6 @@ def test_risk_v3_poet_pca_white_noise_zero_spikes_and_planted_recovery() -> None
         assert float(np.max(np.abs(var_diff))) == 0.0
 
 
-# ---------------------------------------------------------------------------
-# 3. GP Dynamic v0.3: Exact DARE vs SciPy, Steady-State Limit, Causality & Policy
-# ---------------------------------------------------------------------------
-
-
 def test_gp_riccati_matches_scipy_dare_and_markowitz_limit() -> None:
     """solve_gp_riccati matches scipy.linalg.solve_discrete_are (<1e-12) and GP Theorem 1 limits."""
     rng = np.random.default_rng(304)
@@ -403,11 +203,6 @@ def test_gp_riccati_matches_scipy_dare_and_markowitz_limit() -> None:
         math.sqrt(rho) * eye_n, eye_n, gamma * Sigma, np.diag(lam_diag)
     )
     assert float(np.max(np.abs(X_fast - X_scipy))) < 1e-12
-
-    # Direct Riccati fixed-point residual check
-    Lambda = np.diag(lam_diag)
-    rhs = gamma * Sigma + rho * X_fast - rho * X_fast @ np.linalg.solve(Lambda + X_fast, X_fast)
-    assert float(np.max(np.abs(X_fast - rhs))) < 1e-12
 
     # Exact Theorem 1 steady-state Markowitz limit: at phi=1, rho=1, aim == (1/gamma) Sigma^{-1} mu
     D_alpha = rng.standard_normal((n, 2))
@@ -432,20 +227,9 @@ def test_gp_riccati_matches_scipy_dare_and_markowitz_limit() -> None:
 
 def test_gp_policy_and_v3_presets_causality_constraints_and_aum_backcompat() -> None:
     """GarleanuPedersenPolicy and v3 presets enforce neutrality, ADV caps, and causality."""
+    N = 24
+    R, X, _ = _panel(160, N, 4, seed=305, premium=2.5e-3)
     rng = np.random.default_rng(305)
-    T, N, K = 160, 24, 4
-    X = np.empty((T, N, K), dtype=np.float64)
-    X[0] = rng.standard_normal((N, K))
-    for t in range(1, T):
-        X[t] = 0.90 * X[t - 1] + np.sqrt(1.0 - 0.90**2) * rng.standard_normal((N, K))
-    mkt = rng.normal(0.0003, 0.011, size=T)
-    true_beta = 1.0 + 0.35 * rng.standard_normal(N)
-    true_premia = np.array([0.0014, -0.0010, 0.0008, 0.0])
-    R = np.empty((T, N), dtype=np.float64)
-    R[0] = true_beta * mkt[0] + rng.normal(0.0, 0.013, size=N)
-    for t in range(1, T):
-        R[t] = true_beta * mkt[t] + X[t - 1] @ true_premia + rng.normal(0.0, 0.013, size=N)
-
     costs = np.full(N, 0.0005, dtype=np.float64)
     adv = rng.uniform(5e6, 50e6, size=N)
     sigma = np.full(N, 0.015, dtype=np.float64)
@@ -499,34 +283,6 @@ def test_gp_policy_and_v3_presets_causality_constraints_and_aum_backcompat() -> 
         assert float(np.max(np.abs(w_mut - w))) == 0.0
 
 
-# ---------------------------------------------------------------------------
-# 4. Backtest & Metrics v0.3: Almgren-Chriss Impact, Risk Calibration, Capacity
-# ---------------------------------------------------------------------------
-
-
-class _ScriptedVolPolicy:
-    """Scripted 5-arg policy with known constant ex_ante_vol for golden accounting verification."""
-
-    name = "scripted_ac"
-
-    def __init__(self, targets: dict[int, np.ndarray], vols: dict[int, float]) -> None:
-        self._targets = targets
-        self._vols = vols
-        self.last_allocator_info: dict = {}
-
-    def rebalance(
-        self,
-        held_positions: np.ndarray,
-        expected_returns: np.ndarray | None,
-        returns_history: np.ndarray,
-        characteristics_history: np.ndarray,
-        trading_costs: np.ndarray,
-    ) -> np.ndarray:
-        day = returns_history.shape[0] - 1
-        self.last_allocator_info = {"status": "ok", "iterations": 1, "ex_ante_vol": self._vols[day]}
-        return self._targets[day].copy()
-
-
 def test_backtest_v3_almgren_chriss_golden_fixture_and_aum0_backcompat() -> None:
     """Exact Almgren-Chriss f_spread + f_impact, participation, and ex_ante_vol alignment."""
     # Exact square-root-friendly rational setup (N=2, start_day=1, scored days [2, 3])
@@ -559,7 +315,7 @@ def test_backtest_v3_almgren_chriss_golden_fixture_and_aum0_backcompat() -> None
         R,
         X,
         costs,
-        _ScriptedVolPolicy(targets, vols),
+        _ScriptedPolicy(targets, vols),
         start_day=1,
         aum=1e6,
         adv=adv,
@@ -581,9 +337,9 @@ def test_backtest_v3_almgren_chriss_golden_fixture_and_aum0_backcompat() -> None
     assert np.allclose(res_ac.ex_ante_vol, [0.011, 0.022], atol=1e-15)
 
     # aum=0.0 must be bit-exact with omitting aum/adv/sigma altogether
-    res_base = run_backtest(R, X, costs, _ScriptedVolPolicy(targets, vols), start_day=1)
+    res_base = run_backtest(R, X, costs, _ScriptedPolicy(targets, vols), start_day=1)
     res_zero = run_backtest(
-        R, X, costs, _ScriptedVolPolicy(targets, vols), start_day=1, aum=0.0, adv=adv, sigma=sigma
+        R, X, costs, _ScriptedPolicy(targets, vols), start_day=1, aum=0.0, adv=adv, sigma=sigma
     )
     assert np.array_equal(res_base.net_returns, res_zero.net_returns)
     assert np.array_equal(res_base.costs, res_zero.costs)
@@ -636,13 +392,8 @@ def test_metrics_v3_risk_calibration_and_capacity_summary() -> None:
     assert cap_cens["aum_50pct_above_max_tested"] is True
 
     # End-to-end summarize_backtest populates spread/impact/participation/risk_calibration fields
-    T, N, K = 180, 20, 3
-    X_s = np.empty((T, N, K), dtype=np.float64)
-    X_s[0] = rng.standard_normal((N, K))
-    for t in range(1, T):
-        X_s[t] = 0.92 * X_s[t - 1] + np.sqrt(1.0 - 0.92**2) * rng.standard_normal((N, K))
-    R_s = rng.normal(0.0, 0.012, size=(T, N))
-    R_s[1:] += 0.0025 * X_s[:-1, :, 0]
+    N = 20
+    R_s, X_s, _ = _panel(180, N, 3, seed=306, premium=2.5e-3)
     res_s = run_backtest(
         R_s,
         X_s,

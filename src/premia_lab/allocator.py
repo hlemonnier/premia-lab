@@ -420,9 +420,6 @@ def allocate_portfolio(
     c2_const = -0.5 * float((c2_v * h_v) @ h_v)
 
     A_eq = np.hstack([M, C]) if (r + p) > 0 else np.zeros((n, 0), dtype=np.float64)
-    if tc_v is None:
-        # Preserve exact v0.2 zeroing when all non-movable assets are pinned at 0
-        A_eq[~movable] = 0.0
     m_lin = r + p
     m_tot = m_lin + (1 if use_gross else 0)
     tau_idx = m_lin

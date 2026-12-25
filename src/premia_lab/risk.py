@@ -1,16 +1,10 @@
 """Single-pass causal factor & idiosyncratic risk engine.
 
-Key upgrades over legacy N0:
-- Single causal pass O(T * (N*M + M^2)) with safe T >= 1 warmup (no 0/0 NaNs). Only the
-  specific-variance recursion runs day by day; everything else is stacked over days.
-- Causal WLS cross-sectional factor returns with explicit intercept.
-- Demeaned EWMA factor covariance with analytical OAS/Ledoit-Wolf correlation
-  shrinkage and cross-sectional estimation-error debiasing (no arbitrary 0.3 discount).
-- Explicit inclusion of the causal shrunk-beta factor inside the risk loadings.
-- Symmetric causal QLIKE / HAR-EWMA conditional volatility scaling applied to
-  BOTH factor variances (congruence scaling preserving correlations) AND
-  cross-sectional specific variance, using all daily observations via damped
-  4x4 Newton-Raphson (pure NumPy, zero scikit-learn, zero ConvergenceWarning).
+Causal WLS regressions with an intercept give each day's factor returns and residuals. Their
+EWMAs become a factor covariance (debiased for estimation error, then OAS / Ledoit-Wolf
+correlation shrinkage) and specific variances, both scaled by QLIKE HAR volatility forecasts.
+Latent PCA factors of the residuals are optional. Row ``t`` uses only data before ``t``.
+The specific-variance recursion runs day by day; most other steps are stacked over days.
 """
 from __future__ import annotations
 
@@ -21,7 +15,7 @@ import numpy as np
 from scipy.linalg import eigh as scipy_eigh
 
 from .config import PremiaConfig
-from .transforms import DAY_CHUNK, build_daily_designs, ewma_sums, median
+from .transforms import DAY_CHUNK, ewma_sums, median
 
 
 @dataclass
@@ -30,7 +24,6 @@ class RiskSeries:
 
     factor_cov_roots: np.ndarray  # (T, M, M): L_t such that F_t = L_t @ L_t.T
     specific_var: np.ndarray      # (T, N): calibrated specific variance d_t
-    factor_returns: np.ndarray    # (T, M): realized cross-sectional WLS factor returns f_s
     residuals: np.ndarray         # (T, N): realized cross-sectional residuals u_s
     vol_scale_common: np.ndarray  # (T,): conditional specific variance multiplier
     vol_scale_factor: np.ndarray  # (T, M): conditional factor variance multipliers
@@ -56,9 +49,6 @@ def _fit_qlike_har(
     """
     n = X.shape[0]
     p = X.shape[1]
-    if n < 10:
-        return np.zeros(p + 1, dtype=np.float64)
-
     y_safe = np.clip(np.asarray(y, dtype=np.float64), 1e-6, 50.0)
     Z = np.column_stack([np.ones(n, dtype=np.float64), np.asarray(X, dtype=np.float64)])
     pen = np.zeros(p + 1, dtype=np.float64)
@@ -220,9 +210,8 @@ def _extract_poet_pca(
     if k <= 0 or N <= 2 or t_eff <= 2.0 or n_eff <= 1:
         return np.zeros((N, k), dtype=np.float64), np.zeros(N, dtype=np.float64)
 
-    R_sym = 0.5 * (R_corr + R_corr.T)
     try:
-        evals, evecs = scipy_eigh(R_sym, subset_by_index=[N - k, N - 1])
+        evals, evecs = scipy_eigh(R_corr, subset_by_index=[N - k, N - 1])
     except Exception:
         return np.zeros((N, k), dtype=np.float64), np.zeros(N, dtype=np.float64)
 
@@ -250,8 +239,6 @@ def _extract_poet_pca(
         delta = lam_eff - (1.0 + q)
         disc = max(delta * delta - 4.0 * q, 0.0)
         theta = 0.5 * (delta + math.sqrt(disc))
-        if theta <= 1e-12:
-            continue
         cos2 = max(1.0 - q / (theta * theta), 0.0) / (1.0 + q / theta)
         ell_opt[j] = max(s_dof * theta * cos2, 0.0)
 
@@ -324,9 +311,6 @@ def _conditional_vol_scales(
     scale_f = np.ones((n_days, M), dtype=np.float64)
     warmup = 63
     first = warmup + 21
-    if cfg.vol_refit_window < 21:
-        return scale_c, scale_f
-
     lo, hi = cfg.vol_scale_min, cfg.vol_scale_max
     for s in range(first, n_days, cfg.vol_refit_step):
         # Label at date d uses predictor at date d - 1; max(d) = s
@@ -362,12 +346,11 @@ def _market_variance(market: np.ndarray, half_life: float) -> np.ndarray:
 
 def run_risk_model(
     returns: np.ndarray,
-    characteristics: np.ndarray,
     betas: np.ndarray,
     market: np.ndarray,
     cfg: PremiaConfig,
     *,
-    risk_designs: np.ndarray | None = None,
+    risk_designs: np.ndarray,
 ) -> RiskSeries:
     """Run the single-pass strictly causal factor + specific risk model.
 
@@ -379,10 +362,8 @@ def run_risk_model(
     """
     observed = np.isfinite(returns)
     R = np.where(observed, np.asarray(returns, dtype=np.float64), 0.0)
-    X = np.asarray(characteristics, dtype=np.float64)
     T, N = R.shape
-    K = X.shape[2]
-    M = (2 * K if cfg.include_quadratic else K) + (1 if cfg.include_beta_in_risk else 0)
+    M = risk_designs.shape[2]
 
     factor_cov_roots = np.zeros((T, M, M), dtype=np.float64)
     specific_var = np.full((T, N), cfg.variance_floor, dtype=np.float64)
@@ -400,7 +381,6 @@ def run_risk_model(
         return RiskSeries(
             factor_cov_roots=factor_cov_roots,
             specific_var=specific_var,
-            factor_returns=factor_returns,
             residuals=residuals,
             vol_scale_common=vol_scale_common,
             vol_scale_factor=vol_scale_factor,
@@ -414,9 +394,6 @@ def run_risk_model(
     r0_var = float(np.var(R[0]))
     if r0_var > cfg.variance_floor:
         specific_var[1] = r0_var
-
-    if risk_designs is None:
-        risk_designs = build_daily_designs(X, betas, cfg, include_beta=cfg.include_beta_in_risk)
 
     # Forecast row t >= 2 absorbs source day s = t - 1 (returns[s] paired with X[s - 1]).
     # Arrays below are indexed by source day s; day 0 has no pair and stays at its initial value.
@@ -575,7 +552,6 @@ def run_risk_model(
     return RiskSeries(
         factor_cov_roots=factor_cov_roots,
         specific_var=specific_var,
-        factor_returns=factor_returns,
         residuals=residuals,
         vol_scale_common=vol_scale_common,
         vol_scale_factor=vol_scale_factor,

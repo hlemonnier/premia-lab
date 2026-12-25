@@ -1,17 +1,15 @@
 """Published numbers must match ``results/`` and the documented commands must reproduce them."""
 from __future__ import annotations
 
-import datetime as dt
-import importlib.util
 import json
 import re
 import shlex
-import sys
-import types
 from pathlib import Path
 
 import numpy as np
 import pytest
+
+from panels import stub_panel
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 README = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
@@ -195,8 +193,6 @@ def test_v3_specifications_count_as_deflated_sharpe_trials(
     Failure modes: v0.3 rows deflated by the v0.2 count, a new v0.3 specification left out of
     the count, one policy reported with two counts, and evidence or README out of step.
     """
-    if importlib.util.find_spec("requests") is None:  # only needed for downloads
-        monkeypatch.setitem(sys.modules, "requests", types.ModuleType("requests"))
     import benchmarks.run_v3_study as study
     from benchmarks.summary import V02_TRIALS, V03_SPECIFICATIONS, V03_TRIALS
 
@@ -216,7 +212,7 @@ def test_v3_specifications_count_as_deflated_sharpe_trials(
 
     monkeypatch.setattr(study, "summarize_backtest", spy)
     monkeypatch.setattr(
-        study, "load_kf49_panel", lambda: _stub_panel("kf49_industries", ohlcv=False)
+        study, "load_kf49_panel", lambda: stub_panel("kf49_industries", ohlcv=False)
     )
     for policy in ("premia_v2_full", "hybrid_pca_k0", "premia_v3_hybrid_risk", "gp_riccati"):
         study._real_policy_worker("kf49", policy, (1.0,), ("all",))
@@ -231,40 +227,6 @@ def test_v3_specifications_count_as_deflated_sharpe_trials(
     for text in (README, METHODOLOGY):
         assert re.search(rf"N_{{\\text{{trials}}}} = {V02_TRIALS}\b", text)
         assert re.search(rf"N_{{\\text{{trials}}}} = {V03_TRIALS}\b", text)
-
-
-def _stub_panel(name: str, *, ohlcv: bool):
-    from benchmarks.data_loader import MarketPanel
-
-    rng = np.random.default_rng(7)
-    days = [dt.date(2020, 1, 1) + dt.timedelta(days=i) for i in range(330)]
-    dates = np.array([d.isoformat() for d in days], dtype="U10")
-    T, N = len(days), 6
-    market = rng.normal(3e-4, 0.010, T)
-    returns = np.outer(market, 1.0 + 0.2 * rng.standard_normal(N)) + rng.normal(0, 0.01, (T, N))
-    bounds = {"dev": (260, 274), "val": (275, 289), "oos": (290, 329)}
-    bounds |= {"dev_val": (260, 289), "all": (260, 329)}
-    extra = {}
-    if ohlcv:
-        close = 100.0 * np.cumprod(1.0 + returns, axis=0)
-        extra = {
-            "high": 1.01 * close,
-            "low": 0.99 * close,
-            "close": close,
-            "adj_close": close,
-            "volume": np.full((T, N), 3e6),
-        }
-    return MarketPanel(
-        name=name,
-        dates=dates,
-        tickers=[f"S{i}" for i in range(N)],
-        returns=returns,
-        factors={"Mkt-RF": market, "SMB": rng.normal(0.0, 0.005, T)},
-        rf=np.full(T, 1e-4),
-        market_returns=returns.mean(axis=1),
-        splits={k: (str(dates[a]), str(dates[b])) for k, (a, b) in bounds.items()},
-        **extra,
-    )
 
 
 def _missing_keys(expected: object, actual: object, path: str = "") -> list[str]:
@@ -287,17 +249,15 @@ def test_documented_benchmark_command_writes_the_published_file(
     Failure modes: a published field the command does not write, a field it writes that was
     never published, NaN tokens that are not valid JSON, and raw detail that gets lost.
     """
-    if importlib.util.find_spec("requests") is None:  # only needed for downloads
-        monkeypatch.setitem(sys.modules, "requests", types.ModuleType("requests"))
     import benchmarks.run_benchmarks as runner
     from benchmarks.synthetic import SYNTHETIC_SCENARIOS
 
     synthetic, toy = runner.evaluate_synthetic_suite, runner.evaluate_legacy_toy_multiseed
     monkeypatch.setattr(
-        runner, "load_kf49_panel", lambda: _stub_panel("kf49_industries", ohlcv=False)
+        runner, "load_kf49_panel", lambda: stub_panel("kf49_industries", ohlcv=False)
     )
     monkeypatch.setattr(
-        runner, "load_us_equities_panel", lambda: _stub_panel("us_equities", ohlcv=True)
+        runner, "load_us_equities_panel", lambda: stub_panel("us_equities", ohlcv=True)
     )
     # Two policies cover both row shapes (with and without an allocator)
     shapes = ("rank_ls", "premia_v2_full")
@@ -355,17 +315,15 @@ def test_documented_benchmark_command_writes_the_published_file(
     assert "risk_calibration" in full and "risk_calibration" not in short
 
 
-def test_panel_content_hash_tracks_values_not_files(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_panel_content_hash_tracks_values_not_files() -> None:
     """Same values give the same hash; any revised value, date or missing cell changes it."""
-    if importlib.util.find_spec("requests") is None:  # only needed for downloads
-        monkeypatch.setitem(sys.modules, "requests", types.ModuleType("requests"))
     from benchmarks.data_loader import panel_content_sha256
 
-    reference = panel_content_sha256(_stub_panel("us_equities", ohlcv=True))
-    assert panel_content_sha256(_stub_panel("us_equities", ohlcv=True)) == reference
+    reference = panel_content_sha256(stub_panel("us_equities", ohlcv=True))
+    assert panel_content_sha256(stub_panel("us_equities", ohlcv=True)) == reference
 
     def revised(change) -> str:
-        panel = _stub_panel("us_equities", ohlcv=True)
+        panel = stub_panel("us_equities", ohlcv=True)
         change(panel)
         return panel_content_sha256(panel)
 

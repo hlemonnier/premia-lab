@@ -58,13 +58,6 @@ def _rank_gauss_rows(rows: np.ndarray, clip: float) -> np.ndarray:
     return z
 
 
-def _clean_vector(v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Return float64 copy and finite mask for a 1D cross-sectional vector."""
-    arr = np.asarray(v, dtype=np.float64)
-    finite = np.isfinite(arr)
-    return arr, finite
-
-
 def standardize_vector(
     v: np.ndarray,
     *,
@@ -80,7 +73,8 @@ def standardize_vector(
       ``median +/- clip * 1.4826 * MAD`` *before* mean/std normalization so a
       single extreme outlier cannot collapse the cross-section).
     """
-    arr, finite = _clean_vector(v)
+    arr = np.asarray(v, dtype=np.float64)
+    finite = np.isfinite(arr)
     n = arr.size
     out = np.zeros(n, dtype=np.float64)
     n_valid = int(np.count_nonzero(finite))
@@ -171,26 +165,6 @@ def build_basis(
     return np.concatenate([z, q], axis=-1)
 
 
-def build_design_matrix(
-    panel: np.ndarray,
-    beta: np.ndarray,
-    cfg: PremiaConfig,
-    *,
-    include_beta: bool,
-) -> np.ndarray:
-    """Build cross-sectional design/loading matrix from published panel and causal beta."""
-    B = build_basis(
-        panel,
-        method=cfg.standardization,
-        clip=cfg.feature_clip,
-        include_quadratic=cfg.include_quadratic,
-    )
-    if not include_beta:
-        return B
-    zb = standardize_vector(beta, method=cfg.standardization, clip=cfg.feature_clip)
-    return np.hstack([B, zb[:, None]])
-
-
 def build_daily_designs(
     characteristics: np.ndarray,
     betas: np.ndarray,
@@ -198,7 +172,7 @@ def build_daily_designs(
     *,
     include_beta: bool,
 ) -> np.ndarray:
-    """Stack :func:`build_design_matrix` over days into a ``(T, N, M)`` array.
+    """Stack the daily bases, plus the standardized beta if asked, into a ``(T, N, M)`` array.
 
     Index ``t`` (for ``1 <= t < T``) corresponds to published panel ``X[t - 1]``
     and causal ``betas[t]`` (estimated strictly from ``returns[:t]``). Index 0 is unused.
@@ -375,8 +349,6 @@ def compute_causal_betas(
         Equal-weighted market return per day over names with an observed return.
     """
     R = np.ascontiguousarray(returns, dtype=np.float64)
-    if R.ndim != 2 or R.shape[0] < 1 or R.shape[1] < 1:
-        raise ValueError("returns must be 2D (T, N) with T, N >= 1")
     T, N = R.shape
     filled, market, observed = _fill_missing_returns(R)
 
@@ -400,8 +372,6 @@ def compute_causal_betas(
         betas = np.ones((T, N), dtype=np.float64)
         betas[min_days:] = vasicek_shrink_beta(raw_betas[min_days:], raw_vars[min_days:])
         return betas, raw_betas, market
-    if method != "blume":
-        raise ValueError(f"unsupported beta shrinkage method: {method!r}")
 
     # Blume (1975) causal tracker state (fixed zero-div guard + eta clipped in [0, 1])
     betas = np.ones((T, N), dtype=np.float64)
