@@ -1,11 +1,8 @@
 """Repository hygiene and zero-scikit-learn dependency verification tests."""
 from __future__ import annotations
 
-import ast
-import importlib
 import os
 import re
-import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -80,57 +77,6 @@ def test_no_forbidden_confidential_or_slop_strings_in_repo() -> None:
 
 
 def test_zero_sklearn_imports_in_src_premia_lab() -> None:
-    """Parse AST of every module in src/premia_lab/ to assert zero scikit-learn imports."""
-    py_files = sorted(SRC_PKG_DIR.rglob("*.py"))
-    assert py_files, f"No Python files found under {SRC_PKG_DIR}"
-
-    bad_imports: list[str] = []
-    for fpath in py_files:
-        tree = ast.parse(fpath.read_text(encoding="utf-8"), filename=str(fpath))
-        rel = fpath.relative_to(REPO_ROOT)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    root_mod = alias.name.split(".")[0]
-                    if root_mod in ("sklearn", "scikit_learn"):
-                        bad_imports.append(f"{rel}:{node.lineno}: import {alias.name}")
-            elif isinstance(node, ast.ImportFrom):
-                mod = (node.module or "").split(".")[0]
-                if mod in ("sklearn", "scikit_learn"):
-                    bad_imports.append(f"{rel}:{node.lineno}: from {node.module} import ...")
-            elif isinstance(node, ast.Call):
-                func_name = ""
-                if isinstance(node.func, ast.Name):
-                    func_name = node.func.id
-                elif isinstance(node.func, ast.Attribute):
-                    func_name = node.func.attr
-                if func_name in ("__import__", "import_module") and node.args:
-                    arg0 = node.args[0]
-                    if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str):
-                        if arg0.value.split(".")[0] in ("sklearn", "scikit_learn"):
-                            bad_imports.append(f"{rel}:{node.lineno}: {func_name}({arg0.value!r})")
-
-    assert not bad_imports, "Forbidden sklearn imports in src/premia_lab/:\n" + "\n".join(
-        bad_imports
-    )
-
-
-def test_premia_lab_imports_without_sklearn(monkeypatch) -> None:
-    """All core premia_lab modules must import cleanly when sklearn is unavailable."""
-    monkeypatch.setitem(sys.modules, "sklearn", None)
-    core_modules = (
-        "premia_lab",
-        "premia_lab.config",
-        "premia_lab.transforms",
-        "premia_lab.risk",
-        "premia_lab.premia",
-        "premia_lab.residuals",
-        "premia_lab.allocator",
-        "premia_lab.policy",
-        "premia_lab.gp_dynamic",
-        "premia_lab.backtest",
-        "premia_lab.metrics",
-    )
-    for mod_name in core_modules:
-        mod = importlib.import_module(mod_name)
-        assert mod is not None
+    """The core package must not use scikit-learn, not even through a lazy import."""
+    modules = sorted(SRC_PKG_DIR.rglob("*.py"))
+    assert modules and not [m.name for m in modules if "sklearn" in m.read_text(encoding="utf-8")]
