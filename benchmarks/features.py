@@ -12,38 +12,6 @@ from numpy.lib.stride_tricks import sliding_window_view
 
 from .data_loader import MarketPanel
 
-EQUITY_FEATURE_NAMES: tuple[str, ...] = (
-    "rev_5d",
-    "rev_21d",
-    "mom_6_1",
-    "mom_12_1",
-    "vol_scaled_mom_12_1",
-    "vol_21d",
-    "vol_126d",
-    "beta_126d",
-    "ivol_63d",
-    "downside_vol_63d",
-    "log_adv_21d",
-    "amihud_illiq_21d",
-    "hl_range_21d",
-)
-
-KF49_FEATURE_NAMES: tuple[str, ...] = (
-    "rev_5d",
-    "rev_21d",
-    "mom_3_1",
-    "mom_6_1",
-    "mom_12_1",
-    "vol_scaled_mom_12_1",
-    "vol_21d",
-    "vol_126d",
-    "beta_126d",
-    "ivol_63d",
-    "downside_vol_63d",
-    "skew_63d",
-    "autocorr_21d",
-)
-
 
 def _rolling_sum(arr: np.ndarray, window: int) -> np.ndarray:
     """Strictly causal trailing rolling sum over ``[t - window + 1, t]``.
