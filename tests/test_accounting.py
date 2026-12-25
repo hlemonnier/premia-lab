@@ -28,8 +28,11 @@ class _ScriptedPolicy:
 
     name = "scripted_golden"
 
-    def __init__(self, targets_by_day: dict[int, np.ndarray]) -> None:
+    def __init__(
+        self, targets_by_day: dict[int, np.ndarray], vols: dict[int, float] | None = None
+    ) -> None:
         self._targets = targets_by_day
+        self._vols = vols
         self.observed_drifted: dict[int, np.ndarray] = {}
         self.observed_costs: dict[int, np.ndarray] = {}
 
@@ -44,6 +47,8 @@ class _ScriptedPolicy:
         observed_day = returns_history.shape[0] - 1
         self.observed_drifted[observed_day] = held_positions.copy()
         self.observed_costs[observed_day] = trading_costs.copy()
+        if self._vols is not None:
+            self.last_allocator_info = {"status": "ok", "ex_ante_vol": self._vols[observed_day]}
         return self._targets[observed_day].copy()
 
 

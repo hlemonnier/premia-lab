@@ -14,6 +14,7 @@ from premia_lab.gp_dynamic import gp_unconstrained_step, solve_gp_riccati
 from premia_lab.metrics import capacity_summary, risk_calibration_stats, summarize_backtest
 from premia_lab.policy import _feasible_trade_caps
 from slsqp_reference import solve_reference_scipy
+from test_accounting import _ScriptedPolicy
 
 # ---------------------------------------------------------------------------
 # 1. Allocator v0.3: Exact 3/2-Power AC Impact + Per-Stock Quad + Trade Cap
@@ -365,29 +366,6 @@ def test_gp_policy_and_v3_presets_causality_constraints_and_aum_backcompat() -> 
 # ---------------------------------------------------------------------------
 
 
-class _ScriptedVolPolicy:
-    """Scripted 5-arg policy with known constant ex_ante_vol for golden accounting verification."""
-
-    name = "scripted_ac"
-
-    def __init__(self, targets: dict[int, np.ndarray], vols: dict[int, float]) -> None:
-        self._targets = targets
-        self._vols = vols
-        self.last_allocator_info: dict = {}
-
-    def rebalance(
-        self,
-        held_positions: np.ndarray,
-        expected_returns: np.ndarray | None,
-        returns_history: np.ndarray,
-        characteristics_history: np.ndarray,
-        trading_costs: np.ndarray,
-    ) -> np.ndarray:
-        day = returns_history.shape[0] - 1
-        self.last_allocator_info = {"status": "ok", "iterations": 1, "ex_ante_vol": self._vols[day]}
-        return self._targets[day].copy()
-
-
 def test_backtest_v3_almgren_chriss_golden_fixture_and_aum0_backcompat() -> None:
     """Exact Almgren-Chriss f_spread + f_impact, participation, and ex_ante_vol alignment."""
     # Exact square-root-friendly rational setup (N=2, start_day=1, scored days [2, 3])
@@ -420,7 +398,7 @@ def test_backtest_v3_almgren_chriss_golden_fixture_and_aum0_backcompat() -> None
         R,
         X,
         costs,
-        _ScriptedVolPolicy(targets, vols),
+        _ScriptedPolicy(targets, vols),
         start_day=1,
         aum=1e6,
         adv=adv,
@@ -442,9 +420,9 @@ def test_backtest_v3_almgren_chriss_golden_fixture_and_aum0_backcompat() -> None
     assert np.allclose(res_ac.ex_ante_vol, [0.011, 0.022], atol=1e-15)
 
     # aum=0.0 must be bit-exact with omitting aum/adv/sigma altogether
-    res_base = run_backtest(R, X, costs, _ScriptedVolPolicy(targets, vols), start_day=1)
+    res_base = run_backtest(R, X, costs, _ScriptedPolicy(targets, vols), start_day=1)
     res_zero = run_backtest(
-        R, X, costs, _ScriptedVolPolicy(targets, vols), start_day=1, aum=0.0, adv=adv, sigma=sigma
+        R, X, costs, _ScriptedPolicy(targets, vols), start_day=1, aum=0.0, adv=adv, sigma=sigma
     )
     assert np.array_equal(res_base.net_returns, res_zero.net_returns)
     assert np.array_equal(res_base.costs, res_zero.costs)
