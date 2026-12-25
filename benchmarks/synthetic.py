@@ -42,8 +42,6 @@ SYNTHETIC_SCENARIOS: tuple[str, ...] = (
 class SyntheticPanel:
     """Synthetic market panel with exact ground-truth diagnostics."""
 
-    name: str
-    seed: int
     returns: np.ndarray  # (T, N)
     characteristics: np.ndarray  # (T, N, K)
     costs: np.ndarray  # (N,)
@@ -277,8 +275,6 @@ def generate_synthetic_scenario(
 
     ew_market = returns.mean(axis=1)
     return SyntheticPanel(
-        name=scenario,
-        seed=seed,
         returns=returns,
         characteristics=x,
         costs=costs,
@@ -316,8 +312,6 @@ def generate_legacy_toy_panel(
         returns[t] += true_alpha[t]
     costs = np.linspace(0.0002, 0.0008, stocks)
     return SyntheticPanel(
-        name="legacy_toy",
-        seed=seed,
         returns=returns,
         characteristics=x,
         costs=costs,

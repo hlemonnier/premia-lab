@@ -62,8 +62,6 @@ def _project_dollar_beta_neutral(
 class EqualWeightMarketBaseline:
     """Passive equal-weight (1/N) benchmark across the panel universe."""
 
-    name: str = "equal_weight_market"
-
     def forecast(self, returns: np.ndarray, characteristics: np.ndarray) -> np.ndarray:
         return np.zeros_like(returns, dtype=np.float64)
 
@@ -90,7 +88,6 @@ class RankLongShortBaseline:
     to exact dollar + beta neutrality, and applies EWMA trade smoothing.
     """
 
-    name: str = "rank_ls_neutral"
     ic_halflife: float = 252.0
     trade_smoothing: float = 0.15
     gross_target: float = 1.0
@@ -162,7 +159,6 @@ class RidgeDiagBaseline:
     without factor covariance, conditional vol, or residual overlays).
     """
 
-    name: str = "pooled_ridge_diag"
     halflife: float = 504.0
     ridge: float = 0.5
     risk_aversion: float = 2.0

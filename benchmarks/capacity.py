@@ -17,6 +17,7 @@ from benchmarks.data_loader import (
 )
 from benchmarks.features import build_equity_features, estimate_equity_costs
 from benchmarks.summary import dsr_trials
+from premia_lab import GarleanuPedersenPolicy, PremiaPolicy, make_preset
 from premia_lab.backtest import LegacyN0Adapter, run_backtest, slice_result
 from premia_lab.metrics import capacity_summary, summarize_backtest
 
@@ -55,17 +56,9 @@ def _make_v3_policy(pname: str) -> Any:
     if pname == "legacy_n0":
         return LegacyN0Adapter()
 
-    from premia_lab import PremiaPolicy, make_preset
-
     if pname == "gp_riccati":
-        from premia_lab import GarleanuPedersenPolicy
-
         # impact_aware=True is a no-op at aum=0 (bit-exact with premia_v2_full)
         # and enforces the institutional 2% ADV cap when aum > 0.
-        return GarleanuPedersenPolicy(make_preset("premia_v3_impact_aware"))
-    if pname == "gp_riccati_impact":
-        from premia_lab import GarleanuPedersenPolicy
-
         return GarleanuPedersenPolicy(make_preset("premia_v3_impact_aware"))
     if pname.startswith("hybrid_pca_k"):
         k = int(pname.split("_k")[1])
