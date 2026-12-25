@@ -30,7 +30,6 @@ class RiskSeries:
 
     factor_cov_roots: np.ndarray  # (T, M, M): L_t such that F_t = L_t @ L_t.T
     specific_var: np.ndarray      # (T, N): calibrated specific variance d_t
-    factor_returns: np.ndarray    # (T, M): realized cross-sectional WLS factor returns f_s
     residuals: np.ndarray         # (T, N): realized cross-sectional residuals u_s
     vol_scale_common: np.ndarray  # (T,): conditional specific variance multiplier
     vol_scale_factor: np.ndarray  # (T, M): conditional factor variance multipliers
@@ -56,9 +55,6 @@ def _fit_qlike_har(
     """
     n = X.shape[0]
     p = X.shape[1]
-    if n < 10:
-        return np.zeros(p + 1, dtype=np.float64)
-
     y_safe = np.clip(np.asarray(y, dtype=np.float64), 1e-6, 50.0)
     Z = np.column_stack([np.ones(n, dtype=np.float64), np.asarray(X, dtype=np.float64)])
     pen = np.zeros(p + 1, dtype=np.float64)
@@ -220,9 +216,8 @@ def _extract_poet_pca(
     if k <= 0 or N <= 2 or t_eff <= 2.0 or n_eff <= 1:
         return np.zeros((N, k), dtype=np.float64), np.zeros(N, dtype=np.float64)
 
-    R_sym = 0.5 * (R_corr + R_corr.T)
     try:
-        evals, evecs = scipy_eigh(R_sym, subset_by_index=[N - k, N - 1])
+        evals, evecs = scipy_eigh(R_corr, subset_by_index=[N - k, N - 1])
     except Exception:
         return np.zeros((N, k), dtype=np.float64), np.zeros(N, dtype=np.float64)
 
@@ -250,8 +245,6 @@ def _extract_poet_pca(
         delta = lam_eff - (1.0 + q)
         disc = max(delta * delta - 4.0 * q, 0.0)
         theta = 0.5 * (delta + math.sqrt(disc))
-        if theta <= 1e-12:
-            continue
         cos2 = max(1.0 - q / (theta * theta), 0.0) / (1.0 + q / theta)
         ell_opt[j] = max(s_dof * theta * cos2, 0.0)
 
@@ -324,9 +317,6 @@ def _conditional_vol_scales(
     scale_f = np.ones((n_days, M), dtype=np.float64)
     warmup = 63
     first = warmup + 21
-    if cfg.vol_refit_window < 21:
-        return scale_c, scale_f
-
     lo, hi = cfg.vol_scale_min, cfg.vol_scale_max
     for s in range(first, n_days, cfg.vol_refit_step):
         # Label at date d uses predictor at date d - 1; max(d) = s
@@ -397,7 +387,6 @@ def run_risk_model(
         return RiskSeries(
             factor_cov_roots=factor_cov_roots,
             specific_var=specific_var,
-            factor_returns=factor_returns,
             residuals=residuals,
             vol_scale_common=vol_scale_common,
             vol_scale_factor=vol_scale_factor,
@@ -569,7 +558,6 @@ def run_risk_model(
     return RiskSeries(
         factor_cov_roots=factor_cov_roots,
         specific_var=specific_var,
-        factor_returns=factor_returns,
         residuals=residuals,
         vol_scale_common=vol_scale_common,
         vol_scale_factor=vol_scale_factor,

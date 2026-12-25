@@ -600,32 +600,3 @@ class PremiaPolicy:
         info["ex_ante_vol"] = math.sqrt(ex_ante_var)
         self.last_allocator_info = info
         return w
-
-    def weights_for_day(
-        self,
-        step_idx: int,
-        forecast_bundle: ForecastResult,
-        history_returns: np.ndarray,
-        history_characteristics: np.ndarray,
-        held_positions: np.ndarray,
-        costs: np.ndarray | float,
-        quad_impact: np.ndarray | float = 0.0,
-        adv: np.ndarray | None = None,
-        sigma: np.ndarray | None = None,
-        aum: float = 0.0,
-        impact_coeff: float | None = None,
-    ) -> np.ndarray:
-        """Alias for :meth:`rebalance`."""
-        return self.rebalance(
-            step_idx,
-            forecast_bundle,
-            history_returns,
-            history_characteristics,
-            held_positions,
-            costs,
-            quad_impact=quad_impact,
-            adv=adv,
-            sigma=sigma,
-            aum=aum,
-            impact_coeff=impact_coeff,
-        )

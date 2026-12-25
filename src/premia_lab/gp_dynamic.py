@@ -43,7 +43,7 @@ import math
 import numpy as np
 
 from .allocator import allocate_portfolio
-from .config import PremiaConfig, make_preset
+from .config import PremiaConfig
 from .policy import (
     ForecastResult,
     PremiaPolicy,
@@ -222,14 +222,6 @@ class GarleanuPedersenPolicy(PremiaPolicy):
     ``w_t = (I - M_rate) h_t + M_rate * aim_t`` projected onto dollar/beta
     neutrality, box caps, ADV participation caps, and gross leverage limits.
     """
-
-    def __init__(self, config: PremiaConfig | None = None) -> None:
-        super().__init__(config)
-
-    @classmethod
-    def from_preset(cls, name: str = "premia_v2_full", **overrides) -> GarleanuPedersenPolicy:
-        """Construct a :class:`GarleanuPedersenPolicy` from a named preset."""
-        return cls(make_preset(name, **overrides))
 
     def rebalance(
         self,
