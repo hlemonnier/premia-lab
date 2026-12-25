@@ -42,6 +42,7 @@ from typing import Any, Optional
 
 import numpy as np
 import requests
+from numpy.lib.stride_tricks import sliding_window_view
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CACHE_DIR = REPO_ROOT / "data"
@@ -55,7 +56,6 @@ KF_MOM_URL = (
 YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"
 
 KF49_SPLITS: dict[str, tuple[str, str]] = {
-    "warmup": ("1974-01-01", "1974-12-31"),
     "dev": ("1975-01-01", "2005-12-31"),
     "val": ("2006-01-01", "2015-12-31"),
     "dev_val": ("1975-01-01", "2015-12-31"),
@@ -64,7 +64,6 @@ KF49_SPLITS: dict[str, tuple[str, str]] = {
 }
 
 US_EQUITIES_SPLITS: dict[str, tuple[str, str]] = {
-    "warmup": ("2009-01-01", "2009-12-31"),
     "dev": ("2010-01-01", "2018-12-31"),
     "val": ("2019-01-01", "2021-12-31"),
     "dev_val": ("2010-01-01", "2021-12-31"),
@@ -287,9 +286,6 @@ US_EQUITY_SECTOR_TICKERS: dict[str, list[str]] = {
 US_EQUITY_TICKERS: list[str] = [
     ticker for tickers in US_EQUITY_SECTOR_TICKERS.values() for ticker in tickers
 ]
-TICKER_TO_SECTOR: dict[str, str] = {
-    ticker: sector for sector, tickers in US_EQUITY_SECTOR_TICKERS.items() for ticker in tickers
-}
 
 
 class DownloadError(RuntimeError):
@@ -313,13 +309,10 @@ class MarketPanel:
     close: Optional[np.ndarray] = None  # shape (T, N), raw close (for dollar volume)
     adj_close: Optional[np.ndarray] = None  # shape (T, N), total-return adjusted close
     volume: Optional[np.ndarray] = None  # shape (T, N), daily share volume
-    sectors: Optional[list[str]] = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def end_index_for_split(self, split: str) -> int:
         """Exclusive array end index for ``split`` (physically excludes later OOS rows)."""
-        if split not in self.splits:
-            raise ValueError(f"Unknown split {split!r}; valid: {list(self.splits)}")
         _, end_date = self.splits[split]
         # Keep rows up to end_date inclusive, PLUS 1 final sentinel row if needed?
         # No: strictly enforce zero leakage past end_date!
@@ -327,8 +320,6 @@ class MarketPanel:
 
     def date_mask(self, dates_subset: np.ndarray, split: str) -> np.ndarray:
         """Boolean mask over ``dates_subset`` selecting dates within ``split``."""
-        if split not in self.splits:
-            raise ValueError(f"Unknown split {split!r}; valid: {list(self.splits)}")
         start_date, end_date = self.splits[split]
         return (dates_subset >= start_date) & (dates_subset <= end_date)
 
@@ -646,7 +637,6 @@ def load_kf49_panel(
         "n_assets": int(len(kept_tickers)),
         "tickers": kept_tickers,
         "dropped_industries": dropped,
-        "missing_values_after_filter": int(np.isnan(rets).sum()),
         "retrieved_utc": _today_utc(),
         "sha256": _sha256_file(cache_path),
     }
@@ -750,18 +740,11 @@ def load_us_equities_panel(
             close=data["close"].astype(np.float64),
             adj_close=data["adj_close"].astype(np.float64),
             volume=data["volume"].astype(np.float64),
-            sectors=list(meta["sectors"]),
             metadata=meta,
         )
 
-    p1 = int(
-        dt.datetime.strptime(start_date, "%Y-%m-%d").replace(tzinfo=dt.timezone.utc).timestamp()
-    )
-    p2 = int(
-        (dt.datetime.strptime(end_date, "%Y-%m-%d") + dt.timedelta(days=2))
-        .replace(tzinfo=dt.timezone.utc)
-        .timestamp()
-    )
+    p1 = int(dt.datetime.fromisoformat(f"{start_date}T00:00+00:00").timestamp())
+    p2 = int(dt.datetime.fromisoformat(f"{end_date}T00:00+00:00").timestamp()) + 2 * 86400
 
     # Fetch SPY first for authoritative NYSE trading calendar
     spy = _fetch_yahoo_ohlcv("SPY", p1, p2)
@@ -900,7 +883,6 @@ def load_us_equities_panel(
     idx_ff_final = idx_ff_cal[1:][keep_from_2009]
     aligned_factors = {k: v[idx_ff_final] for k, v in ff_factors.items()}
     aligned_rf = ff_rf[idx_ff_final]
-    sectors = [TICKER_TO_SECTOR[tk] for tk in kept_tickers]
 
     arrays = {
         "dates": dates_final,
@@ -913,10 +895,6 @@ def load_us_equities_panel(
         "rf": aligned_rf,
     }
     _write_arrays(cache_path, arrays | {f"fac_{k}": v for k, v in aligned_factors.items()})
-
-    sector_counts: dict[str, int] = {}
-    for s in sectors:
-        sector_counts[s] = sector_counts.get(s, 0) + 1
 
     meta = {
         "name": "us_equities",
@@ -932,11 +910,8 @@ def load_us_equities_panel(
         "n_assets": int(len(kept_tickers)),
         "candidate_tickers": len(US_EQUITY_TICKERS),
         "tickers": kept_tickers,
-        "sectors": sectors,
-        "sector_counts": sector_counts,
         "dropped_tickers": dropped_reasons,
         "isolated_cells_ffilled": int(filled_cells),
-        "missing_values_after_filter": int(np.isnan(rets_final).sum()),
         "retrieved_utc": _today_utc(),
         "sha256": _sha256_file(cache_path),
     }
@@ -956,7 +931,6 @@ def load_us_equities_panel(
         close=close_final,
         adj_close=adj_final,
         volume=vol_final,
-        sectors=sectors,
         metadata=meta,
     )
 
@@ -975,7 +949,6 @@ def compute_causal_adv(
     """
     if panel.close is None or panel.volume is None:
         raise ValueError("compute_causal_adv requires close and volume on MarketPanel.")
-    from numpy.lib.stride_tricks import sliding_window_view
 
     dv = np.maximum(panel.close * panel.volume, floor_usd)
     T, N = dv.shape
@@ -996,8 +969,6 @@ def compute_causal_vol(
     default_init_vol: float = 0.015,
 ) -> np.ndarray:
     """Strictly causal trailing ``window``-day realized daily return volatility."""
-    from numpy.lib.stride_tricks import sliding_window_view
-
     r = panel.returns
     T, N = r.shape
     out = np.empty((T, N), dtype=np.float64)

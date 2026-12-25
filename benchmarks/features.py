@@ -8,6 +8,7 @@ performed independently per date ``t`` using only cross-sectional values at ``t`
 from __future__ import annotations
 
 import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
 
 from .data_loader import MarketPanel
 
@@ -50,8 +51,6 @@ def _rolling_sum(arr: np.ndarray, window: int) -> np.ndarray:
     Uses ``sliding_window_view`` instead of ``cumsum`` to avoid long-horizon
     floating-point cancellation drift and guarantee exact prefix invariance.
     """
-    from numpy.lib.stride_tricks import sliding_window_view
-
     T, N = arr.shape
     out = np.full((T, N), np.nan, dtype=np.float64)
     if T < window:
@@ -73,8 +72,6 @@ def _rolling_std(arr: np.ndarray, window: int) -> np.ndarray:
         return out
     # Center globally by a rough constant (0 for returns) then use sliding window
     # Using stride_tricks gives exact centered variance with zero catastrophic cancellation
-    from numpy.lib.stride_tricks import sliding_window_view
-
     win = sliding_window_view(arr, window, axis=0)  # (T - w + 1, N, w)
     out[window - 1 :] = np.std(win, axis=2, ddof=0)
     return out
@@ -98,8 +95,6 @@ def _rolling_beta_and_ivol(
     ivol_window: int = 63,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Causal rolling OLS market beta and idiosyncratic volatility."""
-    from numpy.lib.stride_tricks import sliding_window_view
-
     T, N = returns.shape
     betas = np.full((T, N), np.nan, dtype=np.float64)
     if T >= beta_window:
@@ -139,8 +134,6 @@ def _rolling_downside_vol(returns: np.ndarray, window: int = 63) -> np.ndarray:
 
 
 def _rolling_skew(returns: np.ndarray, window: int = 63) -> np.ndarray:
-    from numpy.lib.stride_tricks import sliding_window_view
-
     T, N = returns.shape
     out = np.full((T, N), np.nan, dtype=np.float64)
     if T < window:
@@ -156,8 +149,6 @@ def _rolling_skew(returns: np.ndarray, window: int = 63) -> np.ndarray:
 
 def _rolling_autocorr(returns: np.ndarray, window: int = 21) -> np.ndarray:
     """Causal lag-1 return autocorrelation over trailing ``window`` pairs."""
-    from numpy.lib.stride_tricks import sliding_window_view
-
     T, N = returns.shape
     out = np.full((T, N), np.nan, dtype=np.float64)
     if T < window + 1:
