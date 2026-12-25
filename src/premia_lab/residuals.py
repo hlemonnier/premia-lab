@@ -21,7 +21,6 @@ import numpy as np
 
 from .config import PremiaConfig
 from .risk import RiskSeries
-from .transforms import build_design_matrix
 
 
 @dataclass
@@ -35,13 +34,11 @@ class ResidualSeries:
 
 
 def run_residual_model(
-    characteristics: np.ndarray,
-    betas: np.ndarray,
     risk_series: RiskSeries,
     baseline_alpha: np.ndarray,
     cfg: PremiaConfig,
     *,
-    alpha_designs: np.ndarray | None = None,
+    alpha_designs: np.ndarray,
 ) -> ResidualSeries:
     """Compute strictly causal pooled cross-sectional residual alpha.
 
@@ -64,8 +61,6 @@ def run_residual_model(
             pooled_tstat=pooled_tstat,
             persistence=persistence,
         )
-
-    X = np.asarray(characteristics, dtype=np.float64)
 
     # Causal standardized residuals: u[s] standardized by specific_var[s] (computed from < s!)
     z = np.zeros((T, N), dtype=np.float64)
@@ -126,12 +121,7 @@ def run_residual_model(
         extra = np.sqrt(np.maximum(d[t], cfg.variance_floor)) * (slope * x_ew[t - 1])
 
         # Project orthogonally to [1, alpha_design(t)] so factor premia are not double-counted
-        if alpha_designs is not None:
-            D_t = alpha_designs[t]
-        else:
-            D_t = build_design_matrix(
-                X[t - 1], betas[t], cfg, include_beta=cfg.include_beta_in_alpha
-            )
+        D_t = alpha_designs[t]
         P_cols = D_t.shape[1]
         if N > P_cols + 4:
             D_aug = np.column_stack([ones, D_t])

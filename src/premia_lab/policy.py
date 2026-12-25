@@ -347,12 +347,9 @@ class PremiaPolicy:
         betas, raw_betas, market = compute_causal_betas(R, cfg)
         risk_designs, alpha_designs = _precompute_designs(X, betas, cfg)
 
-        risk_series = run_risk_model(
-            R, X, betas, market, cfg, risk_designs=risk_designs
-        )
+        risk_series = run_risk_model(R, betas, market, cfg, risk_designs=risk_designs)
         premia_series = run_premia_model(
             R,
-            X,
             betas,
             market,
             risk_series,
@@ -361,8 +358,6 @@ class PremiaPolicy:
             risk_designs=risk_designs,
         )
         residual_series = run_residual_model(
-            X,
-            betas,
             risk_series,
             premia_series.expected_returns,
             cfg,

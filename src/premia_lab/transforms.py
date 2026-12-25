@@ -171,26 +171,6 @@ def build_basis(
     return np.concatenate([z, q], axis=-1)
 
 
-def build_design_matrix(
-    panel: np.ndarray,
-    beta: np.ndarray,
-    cfg: PremiaConfig,
-    *,
-    include_beta: bool,
-) -> np.ndarray:
-    """Build cross-sectional design/loading matrix from published panel and causal beta."""
-    B = build_basis(
-        panel,
-        method=cfg.standardization,
-        clip=cfg.feature_clip,
-        include_quadratic=cfg.include_quadratic,
-    )
-    if not include_beta:
-        return B
-    zb = standardize_vector(beta, method=cfg.standardization, clip=cfg.feature_clip)
-    return np.hstack([B, zb[:, None]])
-
-
 def build_daily_designs(
     characteristics: np.ndarray,
     betas: np.ndarray,
@@ -198,7 +178,7 @@ def build_daily_designs(
     *,
     include_beta: bool,
 ) -> np.ndarray:
-    """Stack :func:`build_design_matrix` over days into a ``(T, N, M)`` array.
+    """Stack the daily bases, plus the standardized beta if asked, into a ``(T, N, M)`` array.
 
     Index ``t`` (for ``1 <= t < T``) corresponds to published panel ``X[t - 1]``
     and causal ``betas[t]`` (estimated strictly from ``returns[:t]``). Index 0 is unused.

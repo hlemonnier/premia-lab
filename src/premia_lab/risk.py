@@ -21,7 +21,7 @@ import numpy as np
 from scipy.linalg import eigh as scipy_eigh
 
 from .config import PremiaConfig
-from .transforms import DAY_CHUNK, build_daily_designs, ewma_sums, median
+from .transforms import DAY_CHUNK, ewma_sums, median
 
 
 @dataclass
@@ -362,12 +362,11 @@ def _market_variance(market: np.ndarray, half_life: float) -> np.ndarray:
 
 def run_risk_model(
     returns: np.ndarray,
-    characteristics: np.ndarray,
     betas: np.ndarray,
     market: np.ndarray,
     cfg: PremiaConfig,
     *,
-    risk_designs: np.ndarray | None = None,
+    risk_designs: np.ndarray,
 ) -> RiskSeries:
     """Run the single-pass strictly causal factor + specific risk model.
 
@@ -379,10 +378,8 @@ def run_risk_model(
     """
     observed = np.isfinite(returns)
     R = np.where(observed, np.asarray(returns, dtype=np.float64), 0.0)
-    X = np.asarray(characteristics, dtype=np.float64)
     T, N = R.shape
-    K = X.shape[2]
-    M = (2 * K if cfg.include_quadratic else K) + (1 if cfg.include_beta_in_risk else 0)
+    M = risk_designs.shape[2]
 
     factor_cov_roots = np.zeros((T, M, M), dtype=np.float64)
     specific_var = np.full((T, N), cfg.variance_floor, dtype=np.float64)
@@ -414,9 +411,6 @@ def run_risk_model(
     r0_var = float(np.var(R[0]))
     if r0_var > cfg.variance_floor:
         specific_var[1] = r0_var
-
-    if risk_designs is None:
-        risk_designs = build_daily_designs(X, betas, cfg, include_beta=cfg.include_beta_in_risk)
 
     # Forecast row t >= 2 absorbs source day s = t - 1 (returns[s] paired with X[s - 1]).
     # Arrays below are indexed by source day s; day 0 has no pair and stays at its initial value.
