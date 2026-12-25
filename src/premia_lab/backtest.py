@@ -72,7 +72,7 @@ def _positional_and_all_params(fn: Callable[..., Any]) -> tuple[list[str], froze
 
 def _call_rebalance(
     policy: Any,
-    rebalance_params: tuple[list[str], frozenset[str]] | None,
+    rebalance_params: tuple[list[str], frozenset[str]],
     observed_day: int,
     forecast_bundle: Any,
     returns_history: np.ndarray,
@@ -96,20 +96,9 @@ def _call_rebalance(
       ``PremiaPolicy.rebalance(step_idx=s, ...)``).
 
     ``rebalance_params`` is :func:`_positional_and_all_params` of ``policy.rebalance``, looked up
-    once per replay (``None`` for policies with ``rebalance_step``).
+    once per replay.
     """
     target_day = observed_day + 1
-
-    if rebalance_params is None:
-        out = policy.rebalance_step(
-            target_day,
-            forecast_bundle,
-            returns_history,
-            characteristics_history,
-            drifted_positions,
-            trading_costs,
-        )
-        return np.asarray(out, dtype=np.float64)
 
     rebal_fn: Callable[..., Any] = policy.rebalance
     params, all_params = rebalance_params
@@ -381,10 +370,8 @@ def run_backtest(
     alloc_fallbacks = 0
     alloc_iters_sum = 0.0
     alloc_statuses: dict[str, int] = {}
-    trade_parts_list: list[np.ndarray] = []
 
-    steps_directly = hasattr(policy, "rebalance_step") and callable(policy.rebalance_step)
-    rebalance_params = None if steps_directly else _positional_and_all_params(policy.rebalance)
+    rebalance_params = _positional_and_all_params(policy.rebalance)
 
     for step_i, observed_day in enumerate(range(start_day, T - 1)):
         day_ret = r_slice[observed_day]
@@ -470,9 +457,6 @@ def run_backtest(
                     np.sum(float(impact_coeff) * sigma_t * np.sqrt(part) * abs_delta)
                 )
                 day_max_part = float(np.max(part))
-                nz = part[abs_delta > 1e-12]
-                if nz.size > 0:
-                    trade_parts_list.append(nz)
             fee = spread_fee + impact_fee
 
         all_weights[step_i] = target
@@ -519,20 +503,6 @@ def run_backtest(
             "fallback_rate": float(alloc_fallbacks / alloc_calls),
             "mean_iters": float(alloc_iters_sum / alloc_calls),
             "statuses": alloc_statuses,
-        }
-    if use_sqrt_impact:
-        all_parts = np.concatenate(trade_parts_list) if trade_parts_list else np.zeros(1)
-        meta["participation"] = {
-            "max_adv_participation": float(np.max(max_part_scored))
-            if max_part_scored.size
-            else 0.0,
-            "p99_daily_max_participation": (
-                float(np.percentile(max_part_scored, 99)) if max_part_scored.size else 0.0
-            ),
-            "p99_trade_participation": float(np.percentile(all_parts, 99)),
-            "pct_days_above_2pct_adv": (
-                float(100.0 * np.mean(max_part_scored > 0.02)) if max_part_scored.size else 0.0
-            ),
         }
 
     return BacktestResult(

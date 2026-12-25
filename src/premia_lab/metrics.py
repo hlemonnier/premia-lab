@@ -30,17 +30,12 @@ def _is_constant_series(r: np.ndarray) -> bool:
     return float(np.ptp(r)) <= 1e-14 * max(scale, 1e-30)
 
 
-def annualized_sharpe(
-    returns: np.ndarray, periods_per_year: float = TRADING_DAYS, ddof: int = 0
-) -> float:
+def annualized_sharpe(returns: np.ndarray, periods_per_year: float = TRADING_DAYS) -> float:
     """Annualized Sharpe ratio (returns NaN if sample size < 2 or zero variance)."""
     r = np.asarray(returns, dtype=np.float64)
     if _is_constant_series(r):
         return float("nan")
-    vol = float(np.std(r, ddof=ddof))
-    if vol <= 0.0 or not np.isfinite(vol):
-        return float("nan")
-    return float(np.sqrt(periods_per_year) * float(np.mean(r)) / vol)
+    return float(np.sqrt(periods_per_year) * float(np.mean(r)) / float(np.std(r)))
 
 
 def lo_sharpe_stats(
@@ -67,14 +62,6 @@ def lo_sharpe_stats(
     mu = float(np.mean(r))
     xc = r - mu
     var = float(np.mean(xc * xc))
-    if var <= 0.0 or not np.isfinite(var):
-        return {
-            "sharpe": float("nan"),
-            "se": float("nan"),
-            "t_stat": float("nan"),
-            "p_value": float("nan"),
-        }
-
     sd = float(np.sqrt(var))
     sr_daily = mu / sd
     sr_ann = float(np.sqrt(periods_per_year) * sr_daily)
@@ -101,10 +88,8 @@ def lo_sharpe_stats(
     lrv = max(lrv, 1e-16)
     se_daily = float(np.sqrt(lrv / n))
     se_ann = float(np.sqrt(periods_per_year) * se_daily)
-    t_stat = float(sr_ann / se_ann) if se_ann > 0.0 else float("nan")
-    p_value = (
-        float(2.0 * (1.0 - stats.norm.cdf(abs(t_stat)))) if np.isfinite(t_stat) else float("nan")
-    )
+    t_stat = float(sr_ann / se_ann)
+    p_value = float(2.0 * (1.0 - stats.norm.cdf(abs(t_stat))))
 
     return {
         "sharpe": sr_ann,
@@ -137,14 +122,6 @@ def deflated_sharpe_ratio(
         }
 
     sd = float(np.std(r, ddof=0))
-    if sd <= 0.0:
-        return {
-            "dsr": float("nan"),
-            "sr_benchmark_ann": float("nan"),
-            "skew": float("nan"),
-            "excess_kurtosis": float("nan"),
-        }
-
     sr_daily = float(np.mean(r)) / sd
     skew = float(stats.skew(r, bias=True))
     kurt = float(stats.kurtosis(r, fisher=False, bias=True))  # Pearson kurtosis (normal = 3)
@@ -206,8 +183,8 @@ def paired_sharpe_bootstrap(
             "p_value_one_sided": float("nan"),
         }
 
-    sr_a = annualized_sharpe(ra, periods_per_year=periods_per_year, ddof=0)
-    sr_b = annualized_sharpe(rb, periods_per_year=periods_per_year, ddof=0)
+    sr_a = annualized_sharpe(ra, periods_per_year=periods_per_year)
+    sr_b = annualized_sharpe(rb, periods_per_year=periods_per_year)
     obs_diff = sr_a - sr_b
 
     bl = max(1, min(int(block_length), n))
@@ -415,16 +392,11 @@ def realized_beta_stats(
     return {"beta": float(beta), "crisis_beta": float(crisis_beta), "corr_market": float(corr)}
 
 
-def risk_calibration_stats(
-    gross_returns: np.ndarray,
-    ex_ante_vol: np.ndarray,
-    *,
-    min_vol: float = 1e-8,
-) -> dict[str, float]:
+def risk_calibration_stats(gross_returns: np.ndarray, ex_ante_vol: np.ndarray) -> dict[str, float]:
     """Evaluate ex-ante daily volatility forecast calibration against realized returns.
 
     Computes standardized returns ``z_t = g_t / sigma_{t-1}`` over all active days
-    with finite ``sigma_{t-1} > min_vol`` and reports:
+    with finite ``sigma_{t-1} > 1e-8`` and reports:
     * ``vol_ratio``: ``std(z_t)`` (ideal = 1.0; >1 indicates risk underestimation)
     * ``mean_z2``: ``mean(z_t^2)`` (ideal = 1.0)
     * ``qlike``: Patton (2011) variance QLIKE ``mean(g_t^2 / s_t^2 + log(s_t^2))``
@@ -438,7 +410,7 @@ def risk_calibration_stats(
     if g.shape != s.shape or g.ndim != 1:
         raise ValueError(f"gross_returns {g.shape} and ex_ante_vol {s.shape} must match (T,).")
 
-    valid = np.isfinite(g) & np.isfinite(s) & (s > min_vol)
+    valid = np.isfinite(g) & np.isfinite(s) & (s > 1e-8)
     n_active = int(valid.sum())
     if n_active < 5:
         return {
@@ -579,8 +551,8 @@ def summarize_backtest(
     costs = result.costs
     n = net.size
 
-    sr_net = annualized_sharpe(net, periods_per_year=periods_per_year, ddof=0)
-    sr_gross = annualized_sharpe(gross, periods_per_year=periods_per_year, ddof=0)
+    sr_net = annualized_sharpe(net, periods_per_year=periods_per_year)
+    sr_gross = annualized_sharpe(gross, periods_per_year=periods_per_year)
     lo = lo_sharpe_stats(net, periods_per_year=periods_per_year)
     dsr = deflated_sharpe_ratio(net, n_trials=n_trials, periods_per_year=periods_per_year)
     dd = max_drawdown_stats(net)
