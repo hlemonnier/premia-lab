@@ -2,16 +2,15 @@
 from __future__ import annotations
 
 import datetime as dt
-import importlib.util
 import io
 import json
-import sys
-import types
 import zipfile
 from pathlib import Path
 
 import numpy as np
 import pytest
+
+from panels import stub_panel
 
 N_DAYS = 60
 FIRST_DAY = dt.date(2008, 12, 26)
@@ -77,8 +76,6 @@ class _Sources:
 
 @pytest.fixture
 def loader(monkeypatch: pytest.MonkeyPatch):
-    if importlib.util.find_spec("requests") is None:  # only needed for real downloads
-        monkeypatch.setitem(sys.modules, "requests", types.ModuleType("requests"))
     import benchmarks.data_loader as module
 
     monkeypatch.setattr(module.time, "sleep", lambda seconds: None)
@@ -181,30 +178,6 @@ def test_provenance_says_whether_the_published_data_was_used(loader, sources, tm
     assert "same data as the published results" in loader.describe_provenance(panel, published)
 
 
-def _ohlcv_panel(loader, seed: int = 0):
-    rng = np.random.default_rng(seed)
-    T, N = 420, 12
-    market = rng.normal(3e-4, 0.01, T)
-    returns = np.outer(market, 1.0 + 0.2 * rng.standard_normal(N)) + rng.normal(0, 0.01, (T, N))
-    close = 50.0 * np.cumprod(1.0 + returns, axis=0)
-    first = dt.date(2009, 1, 1)
-    return loader.MarketPanel(
-        name="fabricated",
-        dates=np.array([(first + dt.timedelta(days=i)).isoformat() for i in range(T)]),
-        tickers=[f"S{i}" for i in range(N)],
-        returns=returns,
-        factors={},
-        rf=np.zeros(T),
-        market_returns=returns.mean(axis=1),
-        splits={},
-        high=1.01 * close,
-        low=0.99 * close,
-        close=close,
-        adj_close=close,
-        volume=np.exp(rng.normal(15.0, 0.5, (T, N))),
-    )
-
-
 @pytest.mark.parametrize(
     "name",
     [
@@ -221,9 +194,9 @@ def test_panel_inputs_never_use_later_rows(loader, name: str) -> None:
     import benchmarks.features as features
 
     build = getattr(features, name, None) or getattr(loader, name)
-    panel, cut = _ohlcv_panel(loader), 300
+    panel, cut = stub_panel("us_equities", ohlcv=True), 300
     reference = build(panel).copy()
-    other = _ohlcv_panel(loader, seed=1)
+    other = stub_panel("us_equities", ohlcv=True, seed=1)
     for field in ("returns", "market_returns", "high", "low", "close", "adj_close", "volume"):
         getattr(panel, field)[cut:] = getattr(other, field)[cut:]
     changed = build(panel)

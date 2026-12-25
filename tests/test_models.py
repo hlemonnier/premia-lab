@@ -7,6 +7,8 @@ import numpy as np
 import pytest
 
 from premia_lab import PremiaConfig, PremiaPolicy
+from premia_lab.backtest import run_backtest
+from premia_lab.metrics import annualized_sharpe
 from premia_lab.transforms import (
     compute_causal_betas,
     vasicek_shrink_beta,
@@ -174,18 +176,8 @@ def test_pure_null_control_eb_suppresses_leverage_and_turnover() -> None:
     costs = np.full(N, 0.0005, dtype=np.float64)
 
     def eval_preset(name: str) -> tuple[float, float]:
-        policy = PremiaPolicy.from_preset(name)
-        bundle = policy.forecast(R, X)
-        held = np.zeros(N, dtype=np.float64)
-        gross_list = []
-        turn_list = []
-        for s in range(160, T - 1):
-            w = policy.rebalance(s, bundle, R[:s], X[:s], held, costs)
-            gross_list.append(float(np.sum(np.abs(w))))
-            turn_list.append(float(np.sum(np.abs(w - held))))
-            g = float(w @ R[s])
-            held = w * (1.0 + R[s]) / (1.0 + g)
-        return float(np.mean(gross_list)), float(np.mean(turn_list))
+        res = run_backtest(R, X, costs, PremiaPolicy.from_preset(name), start_day=159)
+        return float(np.mean(res.gross_exposure)), float(np.mean(res.turnover))
 
     gross_ols, turn_ols = eval_preset("baseline_ols")
     gross_base, turn_base = eval_preset("premia_v2_base")
@@ -209,24 +201,11 @@ def test_known_signal_recovery_ic_and_net_sharpe() -> None:
 
     policy = PremiaPolicy.from_preset("premia_v2_full")
     bundle = policy.forecast(R, X)
+    res = run_backtest(R, X, costs, policy, start_day=179, precomputed_forecast=bundle)
 
-    ics = []
-    net_rets = []
-    held = np.zeros(N, dtype=np.float64)
-    for s in range(180, T - 1):
-        pred = bundle.expected_returns[s]
-        realized = R[s]
-        if float(np.std(pred)) > 1e-12:
-            ics.append(float(np.corrcoef(pred, realized)[0, 1]))
-        w = policy.rebalance(s, bundle, R[:s], X[:s], held, costs)
-        gross = float(w @ R[s])
-        fee = float(costs @ np.abs(w - held))
-        net_rets.append(gross - fee)
-        held = w * (1.0 + R[s]) / (1.0 + gross)
-
+    ics = [np.corrcoef(bundle.expected_returns[s], R[s])[0, 1] for s in res.scored_indices]
     mean_ic = float(np.mean(ics))
-    net_arr = np.asarray(net_rets)
-    net_sharpe = float(np.sqrt(252.0) * np.mean(net_arr) / np.std(net_arr))
+    net_sharpe = annualized_sharpe(res.net_returns)
 
     assert mean_ic > 0.08, f"Expected strong positive IC, got {mean_ic:.4f}"
     assert net_sharpe > 2.0, f"Expected strong positive net Sharpe, got {net_sharpe:.2f}"
