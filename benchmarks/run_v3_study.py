@@ -1,19 +1,8 @@
-"""Premia Lab v0.3 Institutional Study Runner.
+"""Run the v0.3 study and write ``results/v3_study_summary.json``.
 
-Executes all three v0.3 research experiments and writes ``results/v3_study_summary.json``:
-1. **Pillar 3A (AUM Capacity & Almgren–Chriss Impact)**:
-   Real 180-stock US Equities across AUM ``$0 .. $1B`` (``Y = 0.5``) comparing
-   ``legacy_n0``, ``premia_v2_full``, ``premia_v3_impact_aware``, ``premia_v3_full``,
-   and ``gp_riccati``.
-2. **Pillar 3C (Hybrid Fundamental + Latent Residual PCA Risk Model)**:
-   ``latent_pca_factors in {0, 3, 5}`` on 180 US Equities, 50-year KF49, and
-   5 fresh held-out synthetic seeds (``100..104``) across ``stationary_linear_factor``,
-   ``crisis_high_cost``, and ``pure_null``, reporting BOTH portfolio metrics AND
-   ex-ante volatility calibration (``vol_ratio``, ``mean_z2``, ``QLIKE``, ``VaR_5%``, ``VaR_1%``).
-3. **Pillar 3B (Multi-Period Garleanu–Pedersen Riccati vs Single-Period Myopic QP)**:
-   Head-to-head comparison of ``gp_riccati`` vs ``premia_v2_full`` across 1x/2x/3x
-   spread costs on US Equities & KF49, plus 5 fresh synthetic seeds (``100..104``)
-   across all 5 synthetic stress scenarios.
+Experiments: ``capacity`` (Sharpe by AUM), ``hybrid_risk`` (residual PCA in the risk model),
+``gp_riccati`` (multi-period policy against the one-period QP) and ``readme_overlay`` (the v0.3
+rows of the v0.2 tables). README, "Institutional Extensions (v0.3)", discusses them.
 """
 
 from __future__ import annotations
@@ -36,7 +25,6 @@ for _p in (str(SRC_DIR), str(REPO_ROOT)):
         sys.path.insert(0, _p)
 
 from benchmarks.capacity import (  # noqa: E402
-    DEFAULT_AUM_GRID,
     _make_v3_policy,
     run_aum_capacity_sweep,
 )
@@ -54,9 +42,12 @@ from benchmarks.features import (  # noqa: E402
 )
 from benchmarks.run_benchmarks import _sample_monthly_equity  # noqa: E402
 from benchmarks.summary import (  # noqa: E402
+    _BASE_COST_FIELDS,
     V02_TRIALS,
     V03_SPECIFICATIONS,
     V03_TRIALS,
+    _allocator_row,
+    _pick,
     clean_json,
     dsr_trials,
 )
@@ -75,36 +66,9 @@ LEGACY_TOY_SEEDS: tuple[int, ...] = (20261030,) + tuple(range(1, 20))
 
 
 def _compact_metrics(m: dict[str, Any]) -> dict[str, Any]:
-    keys = (
-        "n_days",
-        "net_sharpe",
-        "gross_sharpe",
-        "lo_t_stat",
-        "dsr",
-        "ann_net_return_pct",
-        "ann_vol_pct",
-        "ann_cost_bps",
-        "max_drawdown_pct",
-        "realized_beta",
-        "crisis_beta",
-        "daily_turnover",
-        "mean_gross_exposure",
-        "breakeven_cost_mult_static",
-        "ff_alpha_ann_pct",
-        "ff_alpha_t_nw",
-        "forecast_seconds",
-        "average_rebalance_ms",
-        "risk_calibration",
-        "allocator",
-    )
-    out = {k: m[k] for k in keys if k in m}
-    if "allocator" in out and isinstance(out["allocator"], dict):
-        a = out["allocator"]
-        out["allocator"] = {
-            "calls": a["calls"],
-            "fallbacks": a["fallbacks"],
-            "mean_iters": round(float(a.get("mean_iters", 0.0)), 2),
-        }
+    out = _pick(m, (*_BASE_COST_FIELDS, "risk_calibration"))
+    if "allocator" in m:
+        out["allocator"] = _allocator_row(m["allocator"])
     return out
 
 
@@ -114,9 +78,6 @@ def _real_policy_worker(
     cost_multipliers: tuple[float, ...],
     sub_splits: tuple[str, ...] = ("dev_val", "oos", "all"),
 ) -> tuple[str, dict[str, dict[str, Any]], Optional[np.ndarray], Optional[np.ndarray]]:
-    for _k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
-        os.environ.setdefault(_k, "1")
-
     if panel_name == "us_equities":
         panel = load_us_equities_panel()
         characteristics = build_equity_features(panel)
@@ -179,12 +140,8 @@ def _real_policy_worker(
 def _legacy_toy_v3_worker(
     seed: int,
     pname: str,
-    days: int = 800,
-    stocks: int = 64,
 ) -> tuple[str, int, dict[str, Any]]:
-    for _k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
-        os.environ.setdefault(_k, "1")
-    panel = generate_legacy_toy_panel(days=days, stocks=stocks, seed=seed)
+    panel = generate_legacy_toy_panel(days=800, stocks=64, seed=seed)
     res = run_backtest(
         returns=panel.returns,
         characteristics=panel.characteristics,
@@ -201,12 +158,8 @@ def _synthetic_v3_worker(
     scen: str,
     seed: int,
     pname: str,
-    days: int = 2520,
-    stocks: int = 100,
 ) -> tuple[str, str, int, dict[str, Any]]:
-    for _k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
-        os.environ.setdefault(_k, "1")
-    panel = generate_synthetic_scenario(scen, days=days, stocks=stocks, seed=seed)
+    panel = generate_synthetic_scenario(scen, days=2520, stocks=100, seed=seed)
     res = run_backtest(
         returns=panel.returns,
         characteristics=panel.characteristics,
@@ -265,8 +218,6 @@ def run_experiment_1_capacity(
         pols = ["legacy_n0"] + pols
     return run_aum_capacity_sweep(
         tuple(pols),
-        aum_grid=DEFAULT_AUM_GRID,
-        impact_coeff=0.5,
         split="all",
         workers=workers,
     )
@@ -306,11 +257,7 @@ def run_experiment_2_hybrid_risk(
             for sp in ("dev_val", "oos", "all"):
                 mask = panel.date_mask(ref_dates, sp)
                 boot[f"{p}_vs_k0"][sp] = paired_sharpe_bootstrap(
-                    net_1x_map[p][mask],
-                    ref_net[mask],
-                    block_length=21,
-                    n_bootstrap=2000,
-                    seed=20260101,
+                    net_1x_map[p][mask], ref_net[mask]
                 )
         out[panel_name] = {
             "runs": {p: runs_map[p] for p in pols},
@@ -373,9 +320,6 @@ def run_experiment_3_gp_riccati(
             boot[sp] = paired_sharpe_bootstrap(
                 net_1x["gp_riccati"][mask],
                 net_1x["premia_v2_full"][mask],
-                block_length=21,
-                n_bootstrap=2000,
-                seed=20260101,
             )
         out[panel_name] = {
             "runs": {f"{cm:g}x": {p: by_pol[p][f"{cm:g}x"] for p in pols} for cm in cost_mults},

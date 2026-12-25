@@ -52,6 +52,11 @@ from premia_lab import PremiaPolicy, make_preset  # noqa: E402
 from premia_lab.backtest import LegacyN0Adapter, run_backtest, slice_result  # noqa: E402
 from premia_lab.metrics import paired_sharpe_bootstrap, summarize_backtest  # noqa: E402
 
+_SUB_SPLITS: dict[str, tuple[str, ...]] = {
+    "dev_val": ("dev", "val", "dev_val"),
+    "all": ("dev", "val", "dev_val", "oos", "all"),
+}
+
 
 def _policy_factories(
     include_v2: bool = True, include_legacy: bool = True
@@ -92,14 +97,6 @@ def _policy_factories(
     return factories
 
 
-def _align_factors(
-    panel: MarketPanel, scored_indices: np.ndarray
-) -> tuple[dict[str, np.ndarray], np.ndarray]:
-    facs = {k: v[scored_indices] for k, v in panel.factors.items()}
-    rf = panel.rf[scored_indices]
-    return facs, rf
-
-
 def _sample_monthly_equity(
     dates: np.ndarray,
     net_returns: np.ndarray,
@@ -126,9 +123,6 @@ def _run_real_policy_all_costs(
     include_legacy: bool,
 ) -> tuple[str, dict[str, dict[str, Any]], Optional[np.ndarray], Optional[np.ndarray]]:
     """Worker: run one policy across all cost multipliers, computing forecast once."""
-    for _k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
-        os.environ.setdefault(_k, "1")
-
     if panel_name == "us_equities":
         panel = load_us_equities_panel()
         characteristics = build_equity_features(panel)
@@ -143,23 +137,14 @@ def _run_real_policy_all_costs(
     end_idx = panel.end_index_for_split(split)
     dev_start_idx = int(np.searchsorted(panel.dates, panel.splits["dev"][0], side="left"))
     start_day = max(252, dev_start_idx - 1)
-    if split == "dev_val":
-        sub_splits: tuple[str, ...] = ("dev", "val", "dev_val")
-    elif split == "oos":
-        sub_splits = ("oos",)
-    elif split == "all":
-        sub_splits = ("dev", "val", "dev_val", "oos", "all")
-    else:
-        sub_splits = (split,)
+    sub_splits = _SUB_SPLITS.get(split, (split,))
 
     factories = _policy_factories(include_v2=True, include_legacy=include_legacy)
     policy = factories[pname]()
 
     pre_fc = None
     pre_fc_s = 0.0
-    if pname != "legacy_n0" and hasattr(policy, "forecast") and callable(policy.forecast):
-        if hasattr(policy, "reset") and callable(policy.reset):
-            policy.reset()
+    if pname != "legacy_n0":
         t0 = time.perf_counter()
         pre_fc = policy.forecast(panel.returns[:end_idx], characteristics[:end_idx])
         pre_fc_s = time.perf_counter() - t0
@@ -193,18 +178,16 @@ def _run_real_policy_all_costs(
 
         split_metrics: dict[str, Any] = {}
         for sp in sub_splits:
-            assert res.scored_dates is not None
             mask = panel.date_mask(res.scored_dates, sp)
             if int(mask.sum()) < 10:
                 continue
             sub_res = slice_result(res, mask)
-            facs, rf = _align_factors(panel, sub_res.scored_indices)
-            rf_arg = rf if pname == "equal_weight" else None
+            idx = sub_res.scored_indices
             split_metrics[sp] = summarize_backtest(
                 sub_res,
                 n_trials=n_trials,
-                factors=facs,
-                rf=rf_arg,
+                factors={k: v[idx] for k, v in panel.factors.items()},
+                rf=panel.rf[idx] if pname == "equal_weight" else None,
             )
         by_cm[cm_key] = split_metrics
 
@@ -220,8 +203,6 @@ def _run_synthetic_job(
     include_legacy: bool,
 ) -> tuple[str, str, int, dict[str, Any], float, float, float]:
     """Worker: run one (scenario, seed, policy) synthetic backtest."""
-    for _k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
-        os.environ.setdefault(_k, "1")
     panel = generate_synthetic_scenario(scen, days=days, stocks=stocks, seed=seed)
     factories = _policy_factories(include_v2=True, include_legacy=include_legacy)
     res = run_backtest(
@@ -252,8 +233,6 @@ def _run_legacy_toy_job(
     include_legacy: bool,
 ) -> tuple[str, int, dict[str, Any]]:
     """Worker: run one (seed, policy) legacy toy backtest."""
-    for _k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
-        os.environ.setdefault(_k, "1")
     panel = generate_legacy_toy_panel(days=days, stocks=stocks, seed=seed)
     factories = _policy_factories(include_v2=True, include_legacy=include_legacy)
     res = run_backtest(
@@ -277,7 +256,6 @@ def evaluate_real_panel(
     split: str = "dev_val",
     cost_multipliers: tuple[float, ...] = (1.0, 2.0, 3.0),
     n_trials: int = 1,
-    bootstrap_ref: str = "legacy_n0",
     workers: int = 1,
     include_legacy: bool = True,
 ) -> dict[str, Any]:
@@ -287,14 +265,7 @@ def evaluate_real_panel(
     dev_start_idx = int(np.searchsorted(panel.dates, dev_start_date, side="left"))
     start_day = max(252, dev_start_idx - 1)
 
-    if split == "dev_val":
-        sub_splits: tuple[str, ...] = ("dev", "val", "dev_val")
-    elif split == "oos":
-        sub_splits = ("oos",)
-    elif split == "all":
-        sub_splits = ("dev", "val", "dev_val", "oos", "all")
-    else:
-        sub_splits = (split,)
+    sub_splits = _SUB_SPLITS.get(split, (split,))
 
     panel_report: dict[str, Any] = {
         "panel": panel.name,
@@ -388,13 +359,12 @@ def evaluate_real_panel(
                     if int(mask.sum()) < 10:
                         continue
                     sub_res = slice_result(res, mask)
-                    facs, rf = _align_factors(panel, sub_res.scored_indices)
-                    rf_arg = rf if pname == "equal_weight" else None
+                    idx = sub_res.scored_indices
                     split_metrics[sp] = summarize_backtest(
                         sub_res,
                         n_trials=n_trials,
-                        factors=facs,
-                        rf=rf_arg,
+                        factors={k: v[idx] for k, v in panel.factors.items()},
+                        rf=panel.rf[idx] if pname == "equal_weight" else None,
                     )
                 panel_report["runs"][cm_key][pname] = split_metrics
 
@@ -408,15 +378,11 @@ def evaluate_real_panel(
             )
     panel_report["monthly_equity_1x"] = equity
 
-    ref_candidates = [bootstrap_ref, "rank_ls"]
-    seen_refs: list[str] = []
-    for rname in ref_candidates:
-        if rname in stored_1x_net and rname not in seen_refs:
-            seen_refs.append(rname)
-    if not seen_refs and "ridge_diag" in stored_1x_net:
-        seen_refs.append("ridge_diag")
+    refs = [r for r in ("legacy_n0", "rank_ls") if r in stored_1x_net]
+    if not refs and "ridge_diag" in stored_1x_net:
+        refs = ["ridge_diag"]
 
-    for ref_name in seen_refs:
+    for ref_name in refs:
         ref_net = stored_1x_net[ref_name]
         for pname in policies:
             if pname not in stored_1x_net or pname == ref_name or pname == "equal_weight":
@@ -430,11 +396,7 @@ def evaluate_real_panel(
                 if int(mask.sum()) < 30:
                     continue
                 panel_report["paired_bootstrap_vs_ref"][key][sp] = paired_sharpe_bootstrap(
-                    net_p[mask],
-                    ref_net[mask],
-                    block_length=21,
-                    n_bootstrap=2000,
-                    seed=20260101,
+                    net_p[mask], ref_net[mask]
                 )
 
     return panel_report

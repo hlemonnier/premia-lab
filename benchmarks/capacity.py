@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from typing import Any, Callable
@@ -73,9 +72,6 @@ def _capacity_policy_worker(
     split: str,
 ) -> tuple[str, dict[str, Any]]:
     """Worker: run one policy across the entire AUM grid, computing forecast once."""
-    for _k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
-        os.environ.setdefault(_k, "1")
-
     panel = load_us_equities_panel()
     characteristics = build_equity_features(panel)
     costs = estimate_equity_costs(panel)
