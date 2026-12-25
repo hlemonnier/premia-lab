@@ -271,7 +271,6 @@ def factor_regression_hac(
     if X_fac.shape[0] != n:
         raise ValueError(f"Factor length {X_fac.shape[0]} != returns length {n}.")
 
-    # Drop any rows with nonfinite values
     mask = np.isfinite(y) & np.isfinite(X_fac).all(axis=1)
     y = y[mask]
     X_fac = X_fac[mask]
@@ -563,7 +562,6 @@ def summarize_backtest(
     ann_vol = float(np.std(net, ddof=0) * np.sqrt(periods_per_year)) if n > 1 else float("nan")
     ann_cost = float(np.mean(costs) * periods_per_year) if n > 0 else float("nan")
 
-    # Compounded CAGR
     if n > 0:
         total_growth = float(np.prod(1.0 + net))
         cagr = float(total_growth ** (periods_per_year / n) - 1.0) if total_growth > 0.0 else -1.0

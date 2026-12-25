@@ -70,7 +70,6 @@ def _rolling_std(arr: np.ndarray, window: int) -> np.ndarray:
     out = np.full((T, N), np.nan, dtype=np.float64)
     if T < window:
         return out
-    # Center globally by a rough constant (0 for returns) then use sliding window
     # Using stride_tricks gives exact centered variance with zero catastrophic cancellation
     win = sliding_window_view(arr, window, axis=0)  # (T - w + 1, N, w)
     out[window - 1 :] = np.std(win, axis=2, ddof=0)
@@ -180,7 +179,6 @@ def cross_section_standardize(raw: np.ndarray, clip: float = 4.0) -> np.ndarray:
             continue
         sub = mat[ok_rows]
         sub_v = valid[ok_rows]
-        # Compute mean and std strictly across valid assets on each day
         safe = np.where(sub_v, sub, 0.0)
         cnt = sub_v.sum(axis=1, keepdims=True).astype(np.float64)
         mean = safe.sum(axis=1, keepdims=True) / cnt

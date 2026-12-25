@@ -1,10 +1,8 @@
 """Pooled cross-sectional idiosyncratic residual mean-reversion model.
 
-Replaces legacy N0's O(W N^2) per-stock hard-thresholding correlation scan
-(``|rho| > 3/sqrt(504)``) with a clean O(T N) pooled cross-sectional AR(1) /
-Avellaneda-Lee style residual z-score estimator:
+O(T N) pooled cross-sectional AR(1) / Avellaneda-Lee style residual z-score estimator:
 - Reuses causal residuals ``u`` and lagged specific variances ``d`` from
-  :mod:`premia_lab.risk` (zero redundant recomputation).
+  :mod:`premia_lab.risk`.
 - Pools cross-sectional ``(x_{s-1}, z_s)`` pairs across all ``N`` stocks to
   achieve high statistical power on realistic equity short-term reversal ICs
   (``-0.02`` to ``-0.05``) while controlling false positives via Fama-MacBeth

@@ -145,7 +145,6 @@ def generate_synthetic_scenario(
     # Orthogonalize loadings to true_betas so factor risk is strictly residual to market
     proj = (true_betas @ loadings) / float(true_betas @ true_betas)
     loadings = loadings - np.outer(true_betas, proj)
-    # Normalize each stock's factor loading energy
     loadings = loadings / np.maximum(np.linalg.norm(loadings, axis=1, keepdims=True), 1e-8)
 
     # Cross-sectionally heterogeneous base idiosyncratic vols (~18% to ~42% ann, median ~27%)
@@ -276,7 +275,6 @@ def generate_synthetic_scenario(
         ora = np.asarray(oracle_rets, dtype=np.float64)
         oracle_gross_sr = float(np.sqrt(252.0) * ora.mean() / max(ora.std(ddof=0), 1e-12))
 
-    # Equal-weight panel market
     ew_market = returns.mean(axis=1)
     return SyntheticPanel(
         name=scenario,

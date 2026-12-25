@@ -1,16 +1,10 @@
 """Single-pass causal factor & idiosyncratic risk engine.
 
-Key upgrades over legacy N0:
-- Single causal pass O(T * (N*M + M^2)) with safe T >= 1 warmup (no 0/0 NaNs). Only the
-  specific-variance recursion runs day by day; everything else is stacked over days.
-- Causal WLS cross-sectional factor returns with explicit intercept.
-- Demeaned EWMA factor covariance with analytical OAS/Ledoit-Wolf correlation
-  shrinkage and cross-sectional estimation-error debiasing (no arbitrary 0.3 discount).
-- Explicit inclusion of the causal shrunk-beta factor inside the risk loadings.
-- Symmetric causal QLIKE / HAR-EWMA conditional volatility scaling applied to
-  BOTH factor variances (congruence scaling preserving correlations) AND
-  cross-sectional specific variance, using all daily observations via damped
-  4x4 Newton-Raphson (pure NumPy, zero scikit-learn, zero ConvergenceWarning).
+Causal WLS regressions with an intercept give each day's factor returns and residuals. Their
+EWMAs become a factor covariance (debiased for estimation error, then OAS / Ledoit-Wolf
+correlation shrinkage) and specific variances, both scaled by QLIKE HAR volatility forecasts.
+Latent PCA factors of the residuals are optional. Row ``t`` uses only data before ``t``.
+The specific-variance recursion runs day by day; most other steps are stacked over days.
 """
 from __future__ import annotations
 

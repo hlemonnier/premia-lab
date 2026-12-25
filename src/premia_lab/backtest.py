@@ -103,11 +103,7 @@ def _call_rebalance(
     rebal_fn: Callable[..., Any] = policy.rebalance
     params, all_params = rebalance_params
 
-    # v2/v3 PremiaPolicy & GarleanuPedersenPolicy convention:
-    # rebalance(step_idx, forecast_bundle, history_returns, history_characteristics,
-    #           held_positions, costs, quad_impact=0.0, adv=None, sigma=None,
-    #           aum=0.0, impact_coeff=None)
-    # where step_idx == target_day == len(history_returns).
+    # PremiaPolicy convention: step_idx == target_day == len(history_returns)
     if params and params[0] in ("step_idx", "day", "t", "target_day", "day_idx"):
         extra_kwargs: dict[str, Any] = {}
         if "quad_impact" in all_params:
@@ -339,7 +335,6 @@ def run_backtest(
 
     name = policy_name or getattr(policy, "name", type(policy).__name__)
 
-    # 1. Reset state (if stateful) and run causal forecast stage
     if hasattr(policy, "reset") and callable(policy.reset):
         policy.reset()
 
@@ -354,7 +349,6 @@ def run_backtest(
             forecast_bundle = None
         forecast_seconds = time.perf_counter() - t0
 
-    # 2. Sequential close-to-close rebalance loop
     n_steps = (T - 1) - start_day
     positions = np.zeros(N, dtype=np.float64)
     all_weights = np.empty((n_steps, N), dtype=np.float64)

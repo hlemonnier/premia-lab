@@ -314,8 +314,6 @@ class MarketPanel:
     def end_index_for_split(self, split: str) -> int:
         """Exclusive array end index for ``split`` (physically excludes later OOS rows)."""
         _, end_date = self.splits[split]
-        # Keep rows up to end_date inclusive, PLUS 1 final sentinel row if needed?
-        # No: strictly enforce zero leakage past end_date!
         return int(np.searchsorted(self.dates, end_date, side="right"))
 
     def date_mask(self, dates_subset: np.ndarray, split: str) -> np.ndarray:
@@ -518,7 +516,6 @@ def load_ff_factors(
     ff5_dates, ff5_cols, ff5_vals = _download_table(KF_FF5_URL)
     mom_dates, _, mom_vals = _download_table(KF_MOM_URL)
 
-    # Align by exact date intersection
     common, idx_ff, idx_mom = np.intersect1d(ff5_dates, mom_dates, return_indices=True)
     ff5_map = {col: ff5_vals[idx_ff, j] for j, col in enumerate(ff5_cols)}
     mom_arr = mom_vals[idx_mom, 0]
@@ -605,7 +602,6 @@ def load_kf49_panel(
 
     ind_dates, ind_cols, ind_vals = _download_table(KF_IND49_URL)
 
-    # Restrict to date window & intersect with FF5+Mom dates
     in_range = (ind_dates >= start_date) & (ind_dates <= end_date)
     ind_dates = ind_dates[in_range]
     ind_vals = ind_vals[in_range]
@@ -751,7 +747,6 @@ def load_us_equities_panel(
     if spy is None:
         raise DownloadError("Yahoo Finance has no data for SPY, which sets the trading calendar.")
 
-    # Intersect SPY dates with FF5+Mom dates and clip to [2008-12-26, end_date]
     cal_raw = spy["dates"]
     cal_raw = cal_raw[(cal_raw >= start_date) & (cal_raw <= end_date)]
     ff_dates, ff_factors, ff_rf = _load_factors_through(cal_raw[-1], cache_dir, force_refresh)
@@ -761,7 +756,6 @@ def load_us_equities_panel(
     T_cal = len(cal_dates)
     date_to_pos = {str(d): i for i, d in enumerate(cal_dates)}
 
-    # Parallel polite download for all candidate tickers
     raw_by_ticker: dict[str, dict[str, np.ndarray]] = {}
     failed: list[str] = []
     with ThreadPoolExecutor(max_workers=max_workers) as pool:

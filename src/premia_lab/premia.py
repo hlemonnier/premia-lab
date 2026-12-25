@@ -1,17 +1,10 @@
 """Unified precision-weighted Fama-MacBeth premia estimation with Empirical Bayes shrinkage.
 
-Key upgrades over legacy N0:
-- Single unified causal streaming estimator supporting ``gls`` (exact Woodbury
-  precision with intercept profiling), ``wls`` (inverse specific variance), and
-  ``ols`` (unweighted) modes for transparent ablations.
-- Reuses the single-pass causal risk series (no redundant recomputation and no
-  hardcoded ``13`` feature assumption).
-- Fama-MacBeth sandwich covariance + multivariate James-Stein / Empirical Bayes
-  SNR shrinkage, preventing noise trading under zero-signal regimes while
-  preserving genuine cross-sectional premia.
-- Tracks causal per-feature cross-sectional persistence ``phi_k`` for
-  Garleanu-Pedersen (2013) cost-aware decay weighting at rebalance time.
-- Smooth warmup ramp (no abrupt regime jumps at fixed magic dates).
+Daily cross-sectional regressions (``gls`` with the factor risk model, ``wls`` with specific
+variances, or ``ols``) feed EWMA normal equations. Their solution is shrunk according to its
+Fama-MacBeth sandwich covariance (James-Stein and per-factor Empirical Bayes) and ramped in
+after ``min_training_days``. The persistence ``phi_k`` of each feature is estimated for the
+cost-aware weighting at rebalance time. Row ``t`` uses only observations before ``t``.
 """
 from __future__ import annotations
 

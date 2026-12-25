@@ -1,9 +1,4 @@
-"""Composable, strictly causal quantitative equity policy (premia_lab v2).
-
-Replaces legacy N0's 4-level inheritance stack, shadow books, hardcoded 5%
-market sleeve, and risk-payload smuggling with a clean, flat pipeline:
-    transforms -> risk -> premia -> residuals -> convex allocator.
-"""
+"""Strictly causal equity policy: transforms -> risk -> premia -> residuals -> allocator."""
 from __future__ import annotations
 
 import math
@@ -135,8 +130,7 @@ def _ex_ante_neutral_vol(
     """Compute unconstrained neutral ex-ante daily volatility at base ``risk_aversion``.
 
     Uses fast Woodbury inversion of ``Sigma = diag(d) + M M'`` (``M = B L``) projected
-    onto the equality-neutral subspace ``C' w = 0``. Completely stateless (no
-    shadow virtual portfolio).
+    onto the equality-neutral subspace ``C' w = 0``.
     """
     n = mu.size
     if float(np.linalg.norm(mu)) <= 1e-15:

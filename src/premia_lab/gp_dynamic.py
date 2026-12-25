@@ -114,11 +114,11 @@ def gp_unconstrained_step(
         Exact multi-period optimal unconstrained portfolio ``(I - M_rate) h + M_rate aim``.
     aim : (N,)
         Exact multi-horizon discounted aim portfolio ``aim_t``.
-    G_inv_apply_factors : tuple/arrays via ``(Q, x_evals, inv_sqrt_lam, sqrt_lam)``
-        Returned as ``a_xx_diag`` (diagonal of continuation curvature ``rho * A_xx``)
-        for constrained Bellman projection.
+    a_xx_diag : (N,)
+        Diagonal of the continuation curvature ``rho * A_xx`` for the constrained projection.
     stats : dict
-        Diagnostic summary (mean trading rate, aim gross).
+        ``gp_trade_rate_mean``, ``gp_aim_gross`` and the eigenbasis arrays ``Q``,
+        ``inv_1px`` (``1 / (1 + x)``) and ``inv_sqrt_lam``.
     """
     Q, x_evals, inv_sqrt_lam, sqrt_lam = solve_gp_riccati(Sigma, lam_diag, gamma, rho)
 
