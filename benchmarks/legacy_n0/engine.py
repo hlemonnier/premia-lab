@@ -6,22 +6,6 @@ No standalone forecast/rebalance strategy is exposed by this module.
 import math
 import numpy as np
 
-CONFIG = {
-    # forecast
-    "alpha_half_life": 1008.0, "ridge": 0.1, "min_training_days": 126, "feature_clip": 4.0,
-    # risk model
-    "beta_window": 252, "factor_half_life": 126.0, "specific_half_life": 126.0,
-    "specific_shrinkage": 0.2, "variance_floor": 1e-6, "factor_risk_scale": 0.3,
-    "risk_beta_column": False,   # R27 experiment: add the forecast's beta column to the risk loadings
-    "matched_diagonal": False,   # control: keep marginal variances d + diag(phi*D F D'), drop correlations
-    "beta_shrinkage": False,     # correct betas toward the cross-sectional mean by a causally estimated eta
-    "beta_target": 0.0,          # explicit market exposure: hedge constraint b'w = beta_target
-    "premium_model": "fixed",    # "fixed": one EW learner (alpha_half_life); "adaptive": stable + learned deviation
-    "adaptive_half_life": 252.0, # half-life of the dynamic learner in the adaptive model
-    # allocation
-    "risk_aversion": 1000.0, "cost_horizon": 20.0, "weight_cap": 0.01, "gross_cap": 1.0,
-}
-
 def _standardize(v, clip):
     c = v - v.mean(axis=0)
     z = np.clip(c / np.maximum(np.sqrt(np.mean(c * c, axis=0)), 1e-12), -clip, clip)
@@ -40,11 +24,6 @@ def _zcol(v, clip):
     """Centered, clipped standardization of one cross-sectional vector (as in the forecast)."""
     v = v - v.mean(); v = np.clip(v / max(v.std(), 1e-12), -clip, clip)
     return v - v.mean()
-
-def risk_loadings(panel, beta, cfg):
-    """Risk loading matrix: the 26-column basis, plus the beta column when configured."""
-    D = basis(panel, cfg["feature_clip"])
-    return np.hstack([D, _zcol(beta, cfg["feature_clip"])[:, None]]) if cfg["risk_beta_column"] else D
 
 def causal_betas(R, window=252, min_days=20):
     """beta[t] uses return rows [t-window, t) only; 1 before min_days."""
@@ -71,26 +50,6 @@ def _window_beta(R, window=252, min_days=20):
     mv = m @ m
     return np.ones(R.shape[1]) if mv <= 1e-12 * len(W) else (m @ c) / mv
 
-class _EtaTracker:
-    """Causal beta-shrinkage intensity. On grid dates s = window, window+step, ... a pair is
-    complete once s + window <= t: regress realized betas over rows [s, s+window) on betas
-    estimated from rows [s-window, s). eta_t = 1 - mean slope over completed pairs, else 0."""
-
-    def __init__(self, window=252, step=21):
-        self.window, self.step, self.next_s, self.slopes = window, step, window, []
-
-    def eta(self, R, t):
-        while self.next_s + self.window <= t:
-            s = self.next_s
-            pre = _window_beta(R[:s], self.window); post = _window_beta(R[s:s + self.window], self.window)
-            x = pre - pre.mean()
-            self.slopes.append(float(x @ (post - post.mean()) / (x @ x)))
-            self.next_s += self.step
-        return 1.0 - float(np.mean(self.slopes)) if self.slopes else 0.0
-
-def _correct(beta, eta):
-    return (1.0 - eta) * beta + eta * beta.mean()
-
 class _RiskState:
     def __init__(self, n, k, cfg):
         self.cfg = cfg; self.upto = 1
@@ -98,14 +57,11 @@ class _RiskState:
         self.S2 = np.zeros((k, k)); self.wF = 0.0
         self.U2 = np.zeros(n); self.wS = 0.0
         self.warm = {}
-        self.eta = _EtaTracker(cfg["beta_window"])
 
     def absorb(self, R, X, s):
         """Use return row s and characteristics row s-1, both published by the close of day s."""
         beta = _window_beta(R[:s], self.cfg["beta_window"])
-        D = risk_loadings(X[s - 1], beta, self.cfg)        # beta column (if any) uses raw betas, as the forecast does
-        if self.cfg["beta_shrinkage"]:
-            beta = _correct(beta, self.eta.eta(R, s))
+        D = basis(X[s - 1], self.cfg["feature_clip"])
         e = R[s] - beta * R[s].mean(); e = e - e.mean()
         G = D.T @ D / len(e)
         f = np.linalg.solve(G + 1e-10 * np.eye(G.shape[0]), D.T @ e / len(e))

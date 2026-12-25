@@ -54,7 +54,7 @@ class Book:
         self.target = np.zeros(n)
 
     def rebalance(self, held, mu, R, X, costs, gamma, cap):
-        cfg = {**self.cfg, "risk_aversion": gamma, "weight_cap": cap}
+        cfg = {**self.cfg, "weight_cap": cap}
         T, n = R.shape
         if self.state is None or self.state.upto > T:
             self.state = E._RiskState(n, 26, self.cfg)
@@ -62,7 +62,7 @@ class Book:
             self.state.absorb(R, X, self.state.upto)
         L, d = self.state.model()
         beta = E._window_beta(R, cfg["beta_window"])
-        D = E.risk_loadings(X[T - 1], beta, cfg)
+        D = E.basis(X[T - 1], cfg["feature_clip"])
         info = {}
         w = allocate_factor(mu, held, d, D, L, beta, np.asarray(costs, dtype=np.float64) / cfg["cost_horizon"],
                             gamma, cap, warm=self.state.warm, info=info, beta_target=0.0)
@@ -77,8 +77,6 @@ class Book:
 
 class _ExecutionPolicy:
     def __init__(self, cfg, sleeve=0.05, outer_gross_cap=5.0):
-        if cfg["beta_shrinkage"] or cfg["risk_beta_column"] or cfg["matched_diagonal"] or cfg["beta_target"] != 0.0:
-            raise ValueError("this policy uses the raw-beta, zero-target, 26-column V2 risk settings")
         self.cfg = dict(cfg)
         self.sleeve = float(sleeve)
         self.outer_gross_cap = float(outer_gross_cap)
