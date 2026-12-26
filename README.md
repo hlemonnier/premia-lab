@@ -85,7 +85,9 @@ All tables below come from [`results/benchmark_summary.json`](results/benchmark_
 
 Value-weighted industry portfolios from the Ken French Data Library, 13 strictly causal return-based characteristics, median one-way cost `6.82 bps` (`5.67–10.0 bps`). Splits: **Dev** `1975–2005` (7,827d), **Val** `2006–2015` (2,517d), **Locked OOS** `2016–2025` (2,513d).
 
-*Cost caveat: the cost model has no calendar effect, so it charges 1975 like 2025. [Jones (2002)](https://business.columbia.edu/faculty/research/century-stock-market-liquidity-and-trading-costs) estimates one-way costs of US stocks at `0.84%` on average over 1925–2000, falling below `0.50%` only from 1991. That is over `7x` the median charged here, while the Dev profit of `premia_v2_full` breaks even at `4.4x` on a fixed trading path. The net results of the early decades are therefore optimistic.*
+**Historical costs matter.** The model applies the same cost rule in 1975 and 2025, with a median of `6.82 bps`. On the original trading path, the development sample for `premia_v2_full` breaks even at `4.4x` the assumed costs.
+
+Charles M. Jones estimated average one-way costs of 84 basis points for 1925–2000. His [earlier study, Figure 4 and accompanying text](https://users.nber.org/~confer/2001/si2001/jones.pdf) also documents costs below 50 basis points in 1926–1928 and from 1991 onward. The historical series covers different securities. It helps explain why early simulated returns may be optimistic. See the [methodology and sources](docs/methodology.md#historical-trading-costs).
 
 ![Ken French 49 Industries Cumulative Equity and Component Ablation](docs/figures/kf49_equity_and_ablation.png)
 

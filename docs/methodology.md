@@ -289,7 +289,7 @@ Dollar and shrunk-beta neutrality are enforced via Schur complement in the Bellm
 ## 9. Honest Limitations & Rejected Modeling Choices
 
 1. **Survivorship Bias in US Equities**: Selecting $180$ liquid contemporary S&P 500 constituents continuously listed since `2009-01-01` introduces upward survivorship bias in passive long-only returns (and mild selection bias in cross-sectional spreads). Every claim is therefore evaluated jointly against the **50-year survivorship-free Ken French 49 Industry panel** (value-weighted CRSP portfolios including delistings).
-2. **Industry Return-Only Alpha Is Mostly Pre-1996**: On Ken French 49 Industries, `96%` of the log growth of `premia_v2_full` came in `1975–1995`, when one-way trading costs were above `0.50%` (Jones, 2002) against the `6.82 bps` median charged here. The Dev profit breaks even at `4.4x` the charged cost on a fixed trading path. In Locked OOS (`2016–2025`) return-only signals lost money (`legacy_n0` `-0.383` SR, `baseline_ols` `-0.735`), and `premia_v2_full` shows no measurable alpha (`+0.057` SR, DSR `0.059`). Empirical Bayes and GP attenuation limited its losses by cutting exposure to `0.15x` gross and fees to `3.2 bps/yr` (`-1.11%` MaxDD).
+2. **Industry Return-Only Alpha Is Mostly Pre-1996**: On Ken French 49 Industries, `96%` of the log growth of `premia_v2_full` came in `1975–1995`, a period that included years with much higher trading costs than the simulated median of `6.82 bps`. See [historical trading costs](#historical-trading-costs). The Dev profit breaks even at `4.4x` the charged cost on a fixed trading path. In Locked OOS (`2016–2025`) return-only signals lost money (`legacy_n0` `-0.383` SR, `baseline_ols` `-0.735`), and `premia_v2_full` shows no measurable alpha (`+0.057` SR, DSR `0.059`). Empirical Bayes and GP attenuation limited its losses by cutting exposure to `0.15x` gross and fees to `3.2 bps/yr` (`-1.11%` MaxDD).
 3. **Why Quadratic Expansion & Residual Overlays Stayed Off by Default**:
    * *Quadratic terms (`include_quadratic=True`)* degraded 40-year survivorship-free KF49 Dev+Val Sharpe from `+1.155` to `+0.355` and hurt stationary linear synthetic performance (`+2.358 → +2.128`), so it was rejected prior to OOS unlock. On the subsequent US equities Locked OOS split, `premia_v2_quadratic` happened to reach `+0.795`—we report this transparently without retroactively changing the frozen default.
    * *Pooled idiosyncratic residual reversal (`use_residual_alpha=True`)* added essentially zero net benefit after transaction costs on both real panels (`+1.030` vs `+1.028` on 50y KF49; `+0.500` vs `+0.523` on US Equities OOS) and remained disabled.
@@ -306,3 +306,16 @@ Dollar and shrunk-beta neutrality are enforced via Schur complement in the Bellm
 
    The degrees-of-freedom correction also makes the KF49 volatility forecast worse (`vol_ratio` from `1.007` to `0.966`).
 6. **Numerically Fragile Cells**: rerunning the KF49 benchmark on the same data on another machine moves 161 of its 170 net Sharpe values by less than `0.001`. The exceptions are `premia_v2_no_condvol` at 3x cost on Val (`0.0012`) and `premia_v2_quadratic` at 2x and 3x cost, whose Locked OOS Sharpe at 3x goes from `-0.146` to `+0.115`. That book holds almost nothing there (mean gross exposure `0.060`), so rounding can decide which trades happen. Do not read anything into that cell.
+
+### Historical trading costs
+
+The industry simulation uses the same cost rule throughout. Its median one-way charge is 6.82 basis points. Multiplying the costs on the fixed development-period trading path by 4.4x would erase the gain. A strategy allowed to change its trades in response to higher costs could behave differently.
+
+Charles M. Jones measured half the quoted spread on Dow Jones stocks plus average commissions on NYSE stocks. Both versions of *A Century of Stock Market Liquidity and Trading Costs* report costs below 50 basis points during 1926–1928 and from 1991 through the end of their samples.
+
+| Version | Sample | Mean one-way cost |
+| --- | --- | ---: |
+| [2001 conference draft, Figure 4](https://users.nber.org/~confer/2001/si2001/jones.pdf) | 1925–1998 | 86 basis points |
+| May 2002 working paper, DOI `10.2139/ssrn.313681` | 1925–2000 | 84 basis points |
+
+These are historical estimates for a different group of stocks. Applying either average directly to the industry portfolios would require a separate calibration.
