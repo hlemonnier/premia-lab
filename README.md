@@ -1,20 +1,48 @@
-<h1 align="center">Premia Lab</h1>
+# Premia Lab
 
-<p align="center">
-  <strong>Characteristic-factor premia, conditional risk modeling, and exact convex cost-aware portfolio construction.</strong><br>
-  Pure NumPy/SciPy core · Zero look-ahead · Reproducible on 50 years of public US market data.
-</p>
+[![Checks](https://github.com/hlemonnier/premia-lab/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hlemonnier/premia-lab/actions/workflows/ci.yml) · [MIT license](LICENSE)
 
-<p align="center">
-  <a href="https://github.com/hlemonnier/premia-lab/actions/workflows/ci.yml"><img src="https://github.com/hlemonnier/premia-lab/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2f8c87" alt="MIT License"></a>
-  <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-%E2%89%A53.10-355c7d" alt="Python >= 3.10"></a>
-  <a href="docs/methodology.md"><img src="https://img.shields.io/badge/core-NumPy%20%2B%20SciPy-1b6b5c" alt="Pure NumPy and SciPy"></a>
-</p>
+How much of a stock-selection signal remains after turnover, trading costs and market exposure? Premia Lab builds long–short portfolios from company characteristics, estimates risk and compares allocations under explicit trading constraints. The core library needs Python 3.10+, NumPy and SciPy.
+
+**Read the two benchmarks separately.** The full policy’s historical net Sharpe ratio was 1.028 on 49 US industry portfolios over the full sample and 0.523 on the 2022–2025 holdout for 180 large-cap stocks. The latter universe has survivorship bias. The industry cost model uses the same assumptions across decades.
+
+[Methodology](docs/methodology.md) · [Benchmark data](results/benchmark_summary.json) · [Capacity and risk results](results/v3_study_summary.json)
+
+## Run a synthetic backtest
+
+```bash
+git clone https://github.com/hlemonnier/premia-lab.git
+cd premia-lab
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[dev]"
+python examples/quickstart.py
+python -m pytest -q
+```
+
+The [example](examples/quickstart.py) runs offline on generated data. Read the net and gross Sharpe ratios together with turnover, fee drag and market beta. The example checks the workflow independently of the historical results.
+
+### Python API
+
+Run this from the checkout so the synthetic data generator is on the import path. The replay starts at row 252. Day indices must be nonnegative integers. Costs, impact parameters and market returns in the replay window must be finite.
+
+```python
+from benchmarks.synthetic import generate_synthetic_scenario
+from premia_lab import PremiaPolicy
+from premia_lab.backtest import run_backtest
+from premia_lab.metrics import summarize_backtest
+
+panel = generate_synthetic_scenario("stationary_linear_factor", days=1260, stocks=80, seed=42)
+policy = PremiaPolicy.from_preset("premia_v2_full")
+
+result = run_backtest(panel.returns, panel.characteristics, panel.costs, policy, start_day=252)
+summary = summarize_backtest(result)
+print(f"Net SR: {summary['net_sharpe']:+.3f} | Beta: {summary['realized_beta']:+.4f}")
+```
 
 ---
 
-## Overview
+## From returns to portfolio weights
 
 Premia Lab studies how much net, market-neutral risk-adjusted performance a modest cross-sectional characteristic signal can earn when paired with disciplined statistical shrinkage, conditional risk modeling, and exact transaction-cost optimization.
 
@@ -35,8 +63,8 @@ flowchart LR
 
 ### Headline Findings (v0.2 Core & v0.3 Extensions)
 
-* **50-Year Survivorship-Free Ken French 49 Industries (`1975–2025`, 12,857 scored days):** Full-sample Net Sharpe **`+1.028`** (Lo $t = +5.56$, Deflated SR = `1.000` at $N_{\text{trials}} = 14$, **FF5+Mom $\alpha = +1.29\%$/yr, NW $t = +5.08$**), MaxDD `-6.41%`, realized $\beta = 0.000$, crisis $\beta = +0.005$, and breakeven cost `4.28x`. Beats legacy v1 `legacy_n0` (`+0.349` SR) by **`+0.679`** (`95% CI [+0.342, +1.044], p < 0.001`). **Almost all of it was earned before 1996:** `96%` of the log growth came in `1975–1995`, and the Sharpe ratio of the 30 years since is about `+0.14`. The Locked OOS (`2016–2025`) shows no measurable alpha (`+0.057` SR, Lo $t = +0.18$, DSR `0.059`, FF5+Mom alpha `-0.02%`/yr at $t = -0.12$). What Empirical Bayes + GP attenuation did there is limit the damage: they cut gross leverage to `0.15x` and fees to `3.2 bps/yr`, for a `-1.11%` MaxDD vs `legacy_n0`'s `-0.383` SR / `-5.89%` MaxDD. Doubling and tripling costs lowers the 50-year SR to `+0.714` and `+0.495`.
-* **16-Year Liquid US Large-Cap Equities (`2010–2025`, 180 stocks across 11 sectors; survivorship disclosed):** Monotonic Locked OOS (`2022–2025`) ablation progression from `baseline_ols` (`-0.297`) → `v2_base` (`+0.340`) → `v2_eb` (`+0.425`) → **`premia_v2_full` (`+0.523` Net SR)** with **zero beta** ($\beta = -0.003$, crisis $\beta = -0.020$), `-1.35%` MaxDD, and `12.2 bps/yr` fees (`6.5x` lower than `legacy_n0`, or `3.1x` per unit of gross exposure). Over the full 16 years `legacy_n0` scores higher at every cost level (`+0.919 / +0.685 / +0.536` at 1x/2x/3x vs `+0.621 / +0.482 / +0.480`), with a small market exposure. `premia_v2_full` is ahead only in the 4-year OOS at 2x (`+0.404` vs `+0.347`) and 3x (`+0.335` vs `+0.211`), gaps too small to tell from noise.
+* **Ken French 49 Industries (`1975–2025`, 12,857 scored days):** Full-sample Net Sharpe **`+1.028`** (Lo $t = +5.56$, Deflated SR = `1.000` at $N_{\text{trials}} = 14$, **FF5+Mom $\alpha = +1.29\%$/yr, NW $t = +5.08$**), MaxDD `-6.41%`, realized $\beta = 0.000$, crisis $\beta = +0.005$, and breakeven cost `4.28x`. Beats legacy v1 `legacy_n0` (`+0.349` SR) by **`+0.679`** (`95% CI [+0.342, +1.044], p < 0.001`). **Almost all of it was earned before 1996:** `96%` of the log growth came in `1975–1995`, and the Sharpe ratio of the 30 years since is about `+0.14`. The Locked OOS (`2016–2025`) shows no measurable alpha (`+0.057` SR, Lo $t = +0.18$, DSR `0.059`, FF5+Mom alpha `-0.02%`/yr at $t = -0.12$). What Empirical Bayes + GP attenuation did there is limit the damage: they cut gross leverage to `0.15x` and fees to `3.2 bps/yr`, for a `-1.11%` MaxDD vs `legacy_n0`'s `-0.383` SR / `-5.89%` MaxDD. Doubling and tripling costs lowers the 50-year SR to `+0.714` and `+0.495`.
+* **16-Year Liquid US Large-Cap Equities (`2010–2025`, 180 stocks across 11 sectors; survivorship disclosed):** Monotonic Locked OOS (`2022–2025`) ablation progression from `baseline_ols` (`-0.297`) → `v2_base` (`+0.340`) → `v2_eb` (`+0.425`) → **`premia_v2_full` (`+0.523` Net SR)** with **near-zero beta** ($\beta = -0.003$, crisis $\beta = -0.020$), `-1.35%` MaxDD, and `12.2 bps/yr` fees (`6.5x` lower than `legacy_n0`, or `3.1x` per unit of gross exposure). Over the full 16 years `legacy_n0` scores higher at every cost level (`+0.919 / +0.685 / +0.536` at 1x/2x/3x vs `+0.621 / +0.482 / +0.480`), with a small market exposure. `premia_v2_full` is ahead only in the 4-year OOS at 2x (`+0.404` vs `+0.347`) and 3x (`+0.335` vs `+0.211`), gaps too small to tell from noise.
 * **Multi-Regime Synthetic Stress Suite & Null Control:** On `pure_null` (zero true alpha), Empirical Bayes + GP calibration cuts annual fees from `133.0` to `2.3 bps/yr` (MaxDD `-10.3% → -1.5%`), because the book is `3.4x` smaller and pays `17x` less per unit of gross exposure. Under `crisis_high_cost` (3x costs + 3x vol crashes), Net Sharpe rises from `+0.694` (`legacy_n0`) to **`+2.249`** (`premia_v2_full`).
 * **Institutional AUM Capacity & Market Impact (v0.3, `180 US Equities`, `$0..$1B`, Almgren–Chriss $Y = 0.5$):** Adding exact closed-form 3/2-power Almgren–Chriss impact and a `2%` ADV trade cap (`premia_v3_impact_aware`) slashes `$1B` impact **4.4x** (`134.5 → 30.9 bps/yr`), lifts 50%-Sharpe capacity $A_{50\%}$ from **`$243M` to `>$1B`**, and increases peak annual net dollar P&L **5.24x** over impact-naive v2 (`$9.80M/yr` vs `$1.87M/yr`) and **2.27x** over `legacy_n0` (`$4.31M/yr`). These are full-sample figures. In Locked OOS, where v2 already trades little, the gain over v2 at `$1B` is `1.09x` (`$3.66M/yr` vs `$3.35M/yr`), and `$1B` is the edge of the tested grid. On `$1B` Locked OOS (`2022–2025`), exact multi-period `gp_riccati` leads (`+0.460` SR, `$4.22M/yr`, `1.29%` max ADV), while hybrid residual PCA (`k = 5`) tightens US-equity ex-ante `vol_ratio` from `1.057 → 1.018` and `1%` VaR exceedance from `1.57% → 1.17%` over the full sample.
 * **Convex Solver Reliability:** **`0` fallbacks in `407,088` v0.2 daily solves** at 1x cost across all eight presets and none in `144,828` v0.3 capacity solves (`1.0–2.5 ms/day` on the v0.2 real panels).
@@ -53,7 +81,7 @@ All tables below come from [`results/benchmark_summary.json`](results/benchmark_
 
 ### 1. Survivorship-Free Ken French 49 Industries (`1975–2025`, 12,857 scored days)
 
-Zero survivorship bias (value-weighted CRSP portfolios including all delistings), 13 strictly causal return-based characteristics, median one-way cost `6.82 bps` (`5.67–10.0 bps`). Splits: **Dev** `1975–2005` (7,827d), **Val** `2006–2015` (2,517d), **Locked OOS** `2016–2025` (2,513d).
+Value-weighted industry portfolios from the Ken French Data Library, 13 strictly causal return-based characteristics, median one-way cost `6.82 bps` (`5.67–10.0 bps`). Splits: **Dev** `1975–2005` (7,827d), **Val** `2006–2015` (2,517d), **Locked OOS** `2016–2025` (2,513d).
 
 *Cost caveat: the cost model has no calendar effect, so it charges 1975 like 2025. [Jones (2002)](https://business.columbia.edu/faculty/research/century-stock-market-liquidity-and-trading-costs) estimates one-way costs of US stocks at `0.84%` on average over 1925–2000, falling below `0.50%` only from 1991. That is over `7x` the median charged here, while the Dev profit of `premia_v2_full` breaks even at `4.4x` on a fixed trading path. The net results of the early decades are therefore optimistic.*
 
@@ -119,7 +147,7 @@ Zero survivorship bias (value-weighted CRSP portfolios including all delistings)
 
 *Note: At `AUM = $0`, `premia_v3_impact_aware` is mathematically identical to `premia_v2_full` because Almgren–Chriss impact scales with $\sqrt{A/\text{ADV}}$; see the `$0..$1B` AUM Capacity study below where `premia_v3_impact_aware` and `gp_riccati` dominate. Rows tagged `v0.3 ext.` were evaluated post-v0.2 OOS unlock with zero alpha retuning.*
 
-> **Honest OOS diagnosis:** On 1x US Equities OOS, `legacy_n0` (`+0.576`) benefited from a hardcoded $+5\%$ market sleeve (`OOS β = +0.081` during a bull market), whereas `premia_v2_full` achieved `+0.523` at **zero beta** (`-0.003`), higher FF6 $\alpha$ $t$-stat (`+0.92` vs `+0.90`), and `6.5x` lower fees (`12.2` vs `79.1 bps/yr`). It was ahead of `legacy_n0` at 2x/3x costs on these four years (`+0.404 / +0.335` vs `+0.347 / +0.211`), but behind over the full 16 years at every cost level. Paired bootstrap on 1x OOS vs `legacy_n0` is `-0.053 [-1.263, +1.045], p = 0.937` (statistically indistinguishable on 4 years of daily returns). `premia_v2_quadratic` stayed disabled by default because it degraded 40-year KF49 Dev+Val (`+0.355` vs `+1.155`). `premia_v2_no_beta_shrink` also beat the frozen default on this split (`+0.643`), after trailing it on KF49 Dev+Val (`+1.119` vs `+1.155`).
+> **How to read the holdout.** On 1x US Equities OOS, `legacy_n0` (`+0.576`) benefited from a hardcoded $+5\%$ market sleeve (`OOS β = +0.081` during a bull market), whereas `premia_v2_full` achieved `+0.523` at **near-zero beta** (`-0.003`), higher FF6 $\alpha$ $t$-stat (`+0.92` vs `+0.90`), and `6.5x` lower fees (`12.2` vs `79.1 bps/yr`). It was ahead of `legacy_n0` at 2x/3x costs on these four years (`+0.404 / +0.335` vs `+0.347 / +0.211`), but behind over the full 16 years at every cost level. Paired bootstrap on 1x OOS vs `legacy_n0` is `-0.053 [-1.263, +1.045], p = 0.937` (statistically indistinguishable on 4 years of daily returns). `premia_v2_quadratic` stayed disabled by default because it degraded 40-year KF49 Dev+Val (`+0.355` vs `+1.155`). `premia_v2_no_beta_shrink` also beat the frozen default on this split (`+0.643`), after trailing it on KF49 Dev+Val (`+1.119` vs `+1.155`).
 
 ---
 
@@ -174,20 +202,12 @@ Causal 21-day dollar ADV across the 180-stock universe has median `$271.2M/d` (`
 
 ---
 
-## Quick Start
+## Reproduce the historical benchmarks
 
-Core library requires only **Python ≥ 3.10**, `numpy`, and `scipy` (zero `scikit-learn` dependency).
+These commands download public data and replace published results and figures. Use a fresh checkout. The `--allow-oos` option explicitly enables the held-out period. Keep exploratory tuning on the development data.
 
 ```bash
-git clone https://github.com/hlemonnier/premia-lab.git
-cd premia-lab
-
-# 1. Install core package + test/lint tools and run offline verification
-pip install -e ".[dev]"
-pytest -v
-python examples/quickstart.py
-
-# 2. Reproduce full public-market benchmarks, v0.3 capacity/risk/GP study & all 5 figures
+# 2. Reproduce full public-market benchmarks and figures
 pip install -e ".[benchmarks,legacy,dev]"
 python -m benchmarks.run_benchmarks --policies all --n-trials 14 --split all --allow-oos --output results/benchmark_summary.json
 python -m benchmarks.run_v3_study --output results/v3_study_summary.json
@@ -195,24 +215,6 @@ python -m benchmarks.plot_results
 ```
 
 *(Add `--raw-output raw.json` to `run_benchmarks` to keep every computed metric. To skip the optional legacy v1 `legacy_n0` baseline and its scikit-learn dependency, drop the `legacy` extra and pass `--no-legacy` to both runners.)*
-
-### Minimal Python API
-
-```python
-from benchmarks.synthetic import generate_synthetic_scenario
-from premia_lab import PremiaPolicy
-from premia_lab.backtest import run_backtest
-from premia_lab.metrics import summarize_backtest
-
-panel = generate_synthetic_scenario("stationary_linear_factor", days=1260, stocks=80, seed=42)
-policy = PremiaPolicy.from_preset("premia_v2_full")
-
-result = run_backtest(panel.returns, panel.characteristics, panel.costs, policy, start_day=252)
-summary = summarize_backtest(result)
-print(f"Net SR: {summary['net_sharpe']:+.3f} | Beta: {summary['realized_beta']:+.4f}")
-```
-
----
 
 ## Repository Layout
 
@@ -227,6 +229,12 @@ print(f"Net SR: {summary['net_sharpe']:+.3f} | Beta: {summary['realized_beta']:+
 
 ---
 
-## Scope & License
+## Contributing
+
+Run `ruff check .` and `python -m pytest -q`. When changing a forecast, allocator or cost model, include a small replay with its expected holdings and net return. Explain when each input becomes observable. Keep benchmark downloads and exploratory runs out of the change.
+
+[Cite the software](CITATION.cff) and identify the preset, dataset, window and costs used in any comparison.
+
+## Scope and license
 
 Premia Lab is experimental quantitative research software released under the [MIT License](LICENSE). Historical and synthetic backtests use idealized close-to-close execution costs and do not constitute investment advice or a claim of future live profitability.
