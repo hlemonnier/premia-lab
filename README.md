@@ -8,7 +8,9 @@ How much of a stock-selection signal remains after turnover, trading costs and m
 
 [Methodology](docs/methodology.md) · [Benchmark data](results/benchmark_summary.json) · [Capacity and risk results](results/v3_study_summary.json)
 
-## Run a synthetic backtest
+## Quick Start
+
+Run the synthetic example from a local checkout.
 
 ```bash
 git clone https://github.com/hlemonnier/premia-lab.git
@@ -22,7 +24,7 @@ python -m pytest -q
 
 The [example](examples/quickstart.py) runs offline on generated data. Read the net and gross Sharpe ratios together with turnover, fee drag and market beta. The example checks the workflow independently of the historical results.
 
-### Python API
+### Minimal Python API
 
 Run this from the checkout so the synthetic data generator is on the import path. The replay starts at row 252. Day indices must be nonnegative integers. Costs, impact parameters and market returns in the replay window must be finite.
 
@@ -42,7 +44,7 @@ print(f"Net SR: {summary['net_sharpe']:+.3f} | Beta: {summary['realized_beta']:+
 
 ---
 
-## From returns to portfolio weights
+## Overview
 
 Premia Lab studies how much net, market-neutral risk-adjusted performance a modest cross-sectional characteristic signal can earn when paired with disciplined statistical shrinkage, conditional risk modeling, and exact transaction-cost optimization.
 
@@ -235,6 +237,6 @@ Run `ruff check .` and `python -m pytest -q`. When changing a forecast, allocato
 
 [Cite the software](CITATION.cff) and identify the preset, dataset, window and costs used in any comparison.
 
-## Scope and license
+## Scope & License
 
 Premia Lab is experimental quantitative research software released under the [MIT License](LICENSE). Historical and synthetic backtests use idealized close-to-close execution costs and do not constitute investment advice or a claim of future live profitability.
