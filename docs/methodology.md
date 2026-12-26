@@ -309,13 +309,11 @@ Dollar and shrunk-beta neutrality are enforced via Schur complement in the Bellm
 
 ### Historical trading costs
 
-The industry simulation uses the same cost rule throughout. Its median one-way charge is 6.82 basis points. Multiplying the costs on the fixed development-period trading path by 4.4x would erase the gain. A strategy allowed to change its trades in response to higher costs could behave differently.
+The industry simulation uses the same cost rule throughout. Its median one-way charge is 6.82 basis points. On the original development-period trading path, costs 4.4 times as high would erase the gain. A strategy allowed to change its trades in response to higher costs could behave differently.
 
 Charles M. Jones measured half the quoted spread on Dow Jones stocks plus average commissions on NYSE stocks. Both versions of *A Century of Stock Market Liquidity and Trading Costs* report costs below 50 basis points during 1926–1928 and from 1991 through the end of their samples.
 
-| Version | Sample | Mean one-way cost |
-| --- | --- | ---: |
-| [2001 conference draft, Figure 4](https://users.nber.org/~confer/2001/si2001/jones.pdf) | 1925–1998 | 86 basis points |
-| May 2002 working paper, DOI `10.2139/ssrn.313681` | 1925–2000 | 84 basis points |
+* **1925–1998** averaged **86 basis points** in the [2001 conference draft, Figure 4](https://users.nber.org/~confer/2001/si2001/jones.pdf).
+* **1925–2000** averaged **84 basis points** in the May 2002 working paper, DOI `10.2139/ssrn.313681`.
 
 These are historical estimates for a different group of stocks. Applying either average directly to the industry portfolios would require a separate calibration.
