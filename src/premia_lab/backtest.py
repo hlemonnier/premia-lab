@@ -256,6 +256,13 @@ def run_backtest(
     if r.ndim != 2:
         raise ValueError(f"returns must be 2D (T, N), got shape {r.shape}.")
     T_full, N = r.shape
+    for label, day in (
+        ("start_day", start_day),
+        ("end_day", end_day if end_day is not None else T_full),
+    ):
+        if not isinstance(day, (int, np.integer)) or isinstance(day, bool) or day < 0:
+            raise ValueError(f"{label} must be a nonnegative integer.")
+    start_day = int(start_day)
     T = T_full if end_day is None else int(end_day)
     if T <= start_day + 2 or T > T_full:
         raise ValueError(
@@ -286,10 +293,14 @@ def run_backtest(
         raise ValueError("returns, characteristics, and costs must all be finite.")
     if (c_slice < 0.0).any():
         raise ValueError("trading costs must be nonnegative.")
-    if cost_multiplier < 0.0 or quad_impact < 0.0:
-        raise ValueError("cost_multiplier and quad_impact must be nonnegative.")
-    if aum < 0.0 or impact_coeff < 0.0:
-        raise ValueError("aum and impact_coeff must be nonnegative.")
+    for label, value in (
+        ("cost_multiplier", cost_multiplier),
+        ("quad_impact", quad_impact),
+        ("aum", aum),
+        ("impact_coeff", impact_coeff),
+    ):
+        if not np.isfinite(value) or value < 0.0:
+            raise ValueError(f"{label} must be finite and nonnegative.")
 
     adv_slice: Optional[np.ndarray] = None
     sigma_slice: Optional[np.ndarray] = None
@@ -324,6 +335,8 @@ def run_backtest(
         if mkt_full.shape != (T_full,):
             raise ValueError(f"market_returns must have shape ({T_full},), got {mkt_full.shape}.")
         mkt_slice = mkt_full[:T]
+        if not np.isfinite(mkt_slice).all():
+            raise ValueError("market_returns must be finite within the replay period.")
     else:
         mkt_slice = r_slice.mean(axis=1)
 
