@@ -222,20 +222,20 @@ python -m benchmarks.plot_results
 
 ## Repository Layout
 
-| Path | Description |
-|---|---|
-| [`src/premia_lab/`](src/premia_lab/) | Pure NumPy/SciPy core: `config`, `transforms`, `risk` (incl. hybrid POET PCA), `premia`, `residuals`, `allocator` (incl. 3/2-power AC impact & ADV caps), `gp_dynamic`, `policy`, `backtest`, `metrics` |
-| [`benchmarks/`](benchmarks/) | Public data loaders (`kf49`, `us_equities` + causal ADV), feature/cost builders, 5-scenario synthetic suite, baselines (incl. optional `legacy_n0`), `capacity`, `run_benchmarks`, `run_v3_study`, `summary` (published JSON format), and `plot_results` |
-| [`examples/quickstart.py`](examples/quickstart.py) | Self-contained offline quickstart (~2s, pure NumPy/SciPy) |
-| [`results/`](results/) | Verified reproducible JSON summaries (`benchmark_summary.json`, `v3_study_summary.json`) |
-| [`docs/methodology.md`](docs/methodology.md) | Complete mathematical specification (v0.2 + v0.3 extensions), timing contract, statistical tests, and limitations |
-| [`tests/`](tests/) | Offline verification suite (166 tests): causality, missing data and infeasible limits, data loaders on fabricated sources, convex allocator vs SciPy SLSQP (incl. 3/2-power AC), POET PCA, GP Riccati vs `solve_discrete_are`, accounting, metrics, published numbers vs `results/`, and hygiene |
+- [`examples/quickstart.py`](examples/quickstart.py) runs the offline example with NumPy and SciPy.
+- [`src/premia_lab/`](src/premia_lab/) contains configuration, feature transforms, premia and residual estimates, the hybrid POET risk model, allocation, policy, backtesting and metrics. The allocator supports nonlinear market impact and volume limits.
+- [`benchmarks/`](benchmarks/) loads the industry and stock panels, builds features and trading costs, and runs five synthetic scenarios. It also contains the optional `legacy_n0` baseline, capacity study, report generators and plotting scripts.
+- [`results/`](results/) holds the published `benchmark_summary.json` and `v3_study_summary.json`.
+- [`docs/methodology.md`](docs/methodology.md) explains the equations, information available at each decision, statistical tests and limitations of versions 0.2 and 0.3.
+- [`tests/`](tests/) checks timing, missing data, infeasible limits, data loaders, accounting, metrics and published results. Numerical checks cover POET risk estimates, allocation against SciPy SLSQP and the Riccati solution against `solve_discrete_are`.
 
 ---
 
 ## Contributing
 
-Run `ruff check .` and `python -m pytest -q`. When changing a forecast, allocator or cost model, include a small replay with its expected holdings and net return. Explain when each input becomes observable. Keep benchmark downloads and exploratory runs out of the change.
+Run `ruff check .` and `python -m pytest -q`. To list the current tests and see the total without running them, use `python -m pytest --collect-only -q`.
+
+When changing a forecast, allocator or cost model, include a small replay with its expected holdings and net return. Explain when each input becomes observable. Keep benchmark downloads and exploratory runs out of the change.
 
 [Cite the software](CITATION.cff) and identify the preset, dataset, window and costs used in any comparison.
 
